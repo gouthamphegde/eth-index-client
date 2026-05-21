@@ -1,15 +1,19 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 const (
-	reset   = "\033[0m"
-	bold    = "\033[1m"
-	cyan    = "\033[36m"
-	purple  = "\033[35m"
-	yellow  = "\033[33m"
-	white   = "\033[97m"
-	dimGray = "\033[90m"
+	reset    = "\033[0m"
+	bold     = "\033[1m"
+	cyan     = "\033[36m"
+	purple   = "\033[35m"
+	yellow   = "\033[33m"
+	white    = "\033[97m"
+	dimGray  = "\033[90m"
+	darkGray = "\033[90m"
 )
 
 func printLogo() {
@@ -55,4 +59,13 @@ func main() {
 	printLogo()
 	fmt.Println(bold + cyan + "  ➜  Starting ETH Indexer..." + reset)
 	fmt.Println()
+	fmt.Println(bold + cyan + "  ➜  Initializing Ethereum client..." + reset)
+	for i := 0; i < 10; i++ {
+		fmt.Print(".")
+		time.Sleep(1 * time.Second)
+	}
+	fmt.Println()
+	fmt.Println(bold + cyan + "  ➜  Ethereum client initialized" + reset)
 }
+
+// Initialize and start the indexer
