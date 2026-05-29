@@ -1,0 +1,101 @@
+// Package config holds per-chain configuration for the indexer.
+//
+// The current implementation backs configuration with a small in-process
+// registry of known EVM chains. The RPC URL for each chain is intentionally
+// left empty in the registry and must be supplied via an environment variable
+// (see [Load]), so that no node endpoint is hard-coded into the binary.
+//
+// The exported surface is deliberately small. It is expected to grow into a
+// file- or database-backed loader without breaking callers: [Chain] is the
+// only value type, and [Lookup]/[Load] are the only entry points.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Chain describes a single EVM chain the indexer can talk to.
+type Chain struct {
+	// Name is the short, lowercase identifier used to look the chain up
+	// (e.g. "ethereum"). It is also used to derive the env var that
+	// overrides RPCURL.
+	Name string
+
+	// ChainID is the EIP-155 chain id (e.g. 1 for Ethereum mainnet).
+	ChainID uint64
+
+	// RPCURL is the JSON-RPC endpoint. Empty in the built-in registry;
+	// populated by [Load] from the per-chain env var.
+	RPCURL string
+
+	// FinalityDepth is the number of confirmations after which a block is
+	// treated as final by the indexer.
+	FinalityDepth uint64
+
+	// BlockTime is the expected interval between blocks. Used as a hint
+	// for poll cadence; not a strict guarantee from the chain.
+	BlockTime time.Duration
+}
+
+// Sentinel errors returned by this package. Callers should use errors.Is.
+var (
+	ErrUnknownChain  = errors.New("unknown chain")
+	ErrMissingRPCURL = errors.New("missing rpc url")
+)
+
+// rpcURLEnvPrefix is the prefix for the per-chain env var that supplies the
+// JSON-RPC URL. The full var is rpcURLEnvPrefix + UPPER(Name), e.g.
+// ETH_INDEX_RPC_URL_ETHEREUM.
+const rpcURLEnvPrefix = "ETH_INDEX_RPC_URL_"
+
+// registry holds the built-in defaults for known chains. RPCURL is left
+// empty: callers must use Load (or set Chain.RPCURL themselves) to dial.
+var registry = map[string]Chain{
+	"ethereum": {
+		Name:          "ethereum",
+		ChainID:       1,
+		FinalityDepth: 64,
+		BlockTime:     12 * time.Second,
+	},
+}
+
+// Lookup returns a copy of the registered Chain with the given name.
+// It returns ErrUnknownChain wrapped with the requested name if no such
+// chain is registered.
+func Lookup(name string) (Chain, error) {
+	c, ok := registry[name]
+	if !ok {
+		return Chain{}, fmt.Errorf("config: %q: %w", name, ErrUnknownChain)
+	}
+	return c, nil
+}
+
+// Load returns the registered Chain with its RPCURL populated from the
+// environment. The env var name is rpcURLEnvPrefix + UPPER(name); e.g.
+// for "ethereum" the var is ETH_INDEX_RPC_URL_ETHEREUM.
+//
+// Returns ErrUnknownChain if the chain is not registered, or
+// ErrMissingRPCURL if no URL is configured for it.
+func Load(name string) (Chain, error) {
+	c, err := Lookup(name)
+	if err != nil {
+		return Chain{}, err
+	}
+	envKey := rpcURLEnvPrefix + strings.ToUpper(c.Name)
+	c.RPCURL = strings.TrimSpace(os.Getenv(envKey))
+	if c.RPCURL == "" {
+		return Chain{}, fmt.Errorf("config: %s: %w (set %s)", c.Name, ErrMissingRPCURL, envKey)
+	}
+	return c, nil
+}
+
+// Chains returns the sorted names of every registered chain.
+func Chains() []string {
+	return slices.Sorted(maps.Keys(registry))
+}

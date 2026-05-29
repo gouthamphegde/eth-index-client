@@ -13,3 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Build tooling: `Makefile`, `.golangci.yml`, `.editorconfig`, `.gitignore`.
 - GitHub Actions CI: vet, lint, test, build.
 - Graceful shutdown on `SIGINT`/`SIGTERM` in `cmd/indexer`.
+- `internal/config` chain registry with per-chain RPC URL env override
+  (`ETH_INDEX_RPC_URL_<CHAIN>`); seeded with Ethereum mainnet.
+- `internal/ethrpc` client wrapping go-ethereum's `ethclient`
+  (`LatestBlockNumber`, `BlockByNumber`) with chain-id verification on dial.
+- `cmd/indexer` now loads config, dials the configured chain, and polls the
+  tip on the chain's expected block interval.

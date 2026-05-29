@@ -8,6 +8,20 @@ Real-time Ethereum blockchain indexer.
 
 - Go 1.25+
 
+## Configuration
+
+The indexer reads the JSON-RPC endpoint for each chain from an environment
+variable. The current built-in registry ships with **Ethereum mainnet** only;
+you must export an RPC URL before running:
+
+```sh
+export ETH_INDEX_RPC_URL_ETHEREUM=https://your-node.example/v3/<key>
+```
+
+The variable name follows the pattern `ETH_INDEX_RPC_URL_<UPPER(CHAIN)>`.
+Built-in defaults (chain id, finality depth, expected block time) live in
+[`internal/config`](internal/config/config.go).
+
 ## Run
 
 ```sh
@@ -45,6 +59,8 @@ cmd/
   indexer/          # main package, thin entrypoint
 internal/
   banner/           # startup banner rendering
+  config/           # per-chain config registry + env override
+  ethrpc/           # go-ethereum ethclient wrapper
 docs/               # design notes, chat transcripts, product docs
 .github/workflows/  # CI
 ```

@@ -4,6 +4,16 @@ globs: **/*.go
 alwaysApply: false
 ---
 
+# Major rule about comments
+
+Comments should not be excessive. Use minimal comments, and only useful ones.
+
+- Do not narrate what the code does (e.g. `// increment counter`, `// return result`, `// loop over items`). The code already says that.
+- Only add a comment when it explains *why* something is done, a non-obvious trade-off, an invariant, a gotcha, or a link to context (issue, spec, RFC) that the reader cannot infer from the code itself.
+- Prefer making the code self-explanatory (clear names, small functions) over adding a comment.
+- Exported identifiers should still have a short `godoc`-style comment starting with the identifier name, but keep it to one line when possible.
+- Delete stale, redundant, or commented-out code instead of leaving it behind.
+
 # Go Style
 
 Write idiomatic Go. Follow [Effective Go](https://go.dev/doc/effective_go) and the [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments). Code should `gofmt` and pass `go vet` cleanly.
