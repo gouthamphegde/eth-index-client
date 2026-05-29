@@ -1,0 +1,130 @@
+package config
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestLookup(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		want    Chain
+		wantErr error
+	}{
+		{
+			name:  "ethereum mainnet is registered",
+			input: "ethereum",
+			want: Chain{
+				Name:          "ethereum",
+				ChainID:       1,
+				FinalityDepth: 64,
+				BlockTime:     12 * time.Second,
+			},
+		},
+		{
+			name:    "unknown chain returns ErrUnknownChain",
+			input:   "doesnotexist",
+			wantErr: ErrUnknownChain,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := Lookup(tc.input)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("Lookup(%q) err = %v, want errors.Is %v", tc.input, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Lookup(%q) unexpected err: %v", tc.input, err)
+			}
+			if got != tc.want {
+				t.Errorf("Lookup(%q) = %+v, want %+v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoad(t *testing.T) {
+	tests := []struct {
+		name    string
+		chain   string
+		envKey  string
+		envVal  string
+		wantURL string
+		wantErr error
+	}{
+		{
+			name:    "env override populates RPCURL",
+			chain:   "ethereum",
+			envKey:  "ETH_INDEX_RPC_URL_ETHEREUM",
+			envVal:  "https://rpc.example/eth",
+			wantURL: "https://rpc.example/eth",
+		},
+		{
+			name:    "whitespace-only env is treated as missing",
+			chain:   "ethereum",
+			envKey:  "ETH_INDEX_RPC_URL_ETHEREUM",
+			envVal:  "   ",
+			wantErr: ErrMissingRPCURL,
+		},
+		{
+			name:    "no env var returns ErrMissingRPCURL",
+			chain:   "ethereum",
+			envKey:  "ETH_INDEX_RPC_URL_ETHEREUM",
+			envVal:  "",
+			wantErr: ErrMissingRPCURL,
+		},
+		{
+			name:    "unknown chain returns ErrUnknownChain",
+			chain:   "nope",
+			wantErr: ErrUnknownChain,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.envKey != "" {
+				t.Setenv(tc.envKey, tc.envVal)
+			}
+
+			got, err := Load(tc.chain)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("Load(%q) err = %v, want errors.Is %v", tc.chain, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load(%q) unexpected err: %v", tc.chain, err)
+			}
+			if got.RPCURL != tc.wantURL {
+				t.Errorf("Load(%q).RPCURL = %q, want %q", tc.chain, got.RPCURL, tc.wantURL)
+			}
+			if got.Name != tc.chain {
+				t.Errorf("Load(%q).Name = %q, want %q", tc.chain, got.Name, tc.chain)
+			}
+		})
+	}
+}
+
+func TestChains(t *testing.T) {
+	t.Parallel()
+
+	got := Chains()
+	if !slices.IsSorted(got) {
+		t.Errorf("Chains() = %v, want sorted", got)
+	}
+	if !slices.Contains(got, "ethereum") {
+		t.Errorf("Chains() = %v, want to contain %q", got, "ethereum")
+	}
+}

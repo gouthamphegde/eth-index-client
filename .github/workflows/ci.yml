@@ -1,0 +1,39 @@
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+jobs:
+  vet-test-build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+          go-version-file: go.mod
+          cache: true
+
+    - name: Install dependencies
+      run: |
+        go mod tidy
+
+    - name: Vet
+      run: make vet
+    - name: Test
+      run: make test
+    - name: Build
+      run: make build
