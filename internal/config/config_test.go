@@ -20,9 +20,8 @@ func TestLookup(t *testing.T) {
 			name:  "ethereum mainnet is registered",
 			input: "ethereum",
 			want: Chain{
-				Name: "ethereum",
-				// TODO: revert to 1. Intentionally wrong to exercise CI; mainnet is chain id 1.
-				ChainID:       2,
+				Name:          "ethereum",
+				ChainID:       1,
 				FinalityDepth: 64,
 				BlockTime:     12 * time.Second,
 			},
