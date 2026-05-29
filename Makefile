@@ -22,9 +22,6 @@ fmt:
 vet:
 	go vet $(PKG)
 
-lint:
-	golangci-lint run
-
 tidy:
 	go mod tidy
 

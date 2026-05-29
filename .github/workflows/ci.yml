@@ -14,7 +14,7 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
 jobs:
-  build:
+  vet-test-build:
     runs-on: ubuntu-latest
 
     steps:
@@ -31,18 +31,9 @@ jobs:
       run: |
         go mod tidy
 
+    - name: Vet
+      run: make vet
+    - name: Test
+      run: make test
     - name: Build
       run: make build
-
-  test:
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-
-    - name: Set up Go
-      uses: actions/setup-go@v5
-      with:
-          go-version-file: go.mod
-          cache: true
