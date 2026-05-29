@@ -1,6 +1,10 @@
-package main
+// Package banner renders the startup banner for the indexer binary.
+package banner
 
-import "fmt"
+import (
+	"fmt"
+	"io"
+)
 
 const (
 	reset   = "\033[0m"
@@ -12,8 +16,7 @@ const (
 	dimGray = "\033[90m"
 )
 
-func printLogo() {
-	ethDiamond := purple + `
+const ethDiamond = `
         /\
        /  \
       / /\ \
@@ -28,31 +31,23 @@ func printLogo() {
       \ \/ /
        \  /
         \/
-` + reset
+`
 
-	title := cyan + bold + `
+const title = `
  ███████╗████████╗██╗  ██╗    ██╗███╗   ██╗██████╗ ███████╗██╗  ██╗███████╗██████╗
  ██╔════╝╚══██╔══╝██║  ██║    ██║████╗  ██║██╔══██╗██╔════╝╚██╗██╔╝██╔════╝██╔══██╗
  █████╗     ██║   ███████║    ██║██╔██╗ ██║██║  ██║█████╗   ╚███╔╝ █████╗  ██████╔╝
  ██╔══╝     ██║   ██╔══██║    ██║██║╚██╗██║██║  ██║██╔══╝   ██╔██╗ ██╔══╝  ██╔══██╗
  ███████╗   ██║   ██║  ██║    ██║██║ ╚████║██████╔╝███████╗██╔╝ ██╗███████╗██║  ██║
  ╚══════╝   ╚═╝   ╚═╝  ╚═╝    ╚═╝╚═╝  ╚═══╝╚═════╝ ╚══════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝
-` + reset
+`
 
-	tagline := white + bold + "         ⟠  Real-time Ethereum Blockchain Indexer  ⟠" + reset
-	divider := dimGray + "  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" + reset
-	version := yellow + "  v0.1.0" + reset + dimGray + "  |  github.com/gouthamphegde/eth-index-client" + reset
-
-	fmt.Println(ethDiamond)
-	fmt.Println(title)
-	fmt.Println(tagline)
-	fmt.Println(divider)
-	fmt.Println(version)
-	fmt.Println()
-}
-
-func main() {
-	printLogo()
-	fmt.Println(bold + cyan + "  ➜  Starting ETH Indexer..." + reset)
-	fmt.Println()
+// Print writes the banner to w. Version is printed in the footer line.
+func Print(w io.Writer, version string) {
+	fmt.Fprint(w, purple, ethDiamond, reset)
+	fmt.Fprint(w, cyan, bold, title, reset)
+	fmt.Fprintln(w, white+bold+"         ⟠  Real-time Ethereum Blockchain Indexer  ⟠"+reset)
+	fmt.Fprintln(w, dimGray+"  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"+reset)
+	fmt.Fprintln(w, yellow+"  "+version+reset+dimGray+"  |  github.com/gouthamphegde/eth-index-client"+reset)
+	fmt.Fprintln(w)
 }

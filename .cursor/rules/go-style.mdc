@@ -1,0 +1,66 @@
+---
+description: Idiomatic Go conventions for this project
+globs: **/*.go
+alwaysApply: false
+---
+
+# Go Style
+
+Write idiomatic Go. Follow [Effective Go](https://go.dev/doc/effective_go) and the [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments). Code should `gofmt` and pass `go vet` cleanly.
+
+## Prefer the standard library
+
+Reach for `net/http`, `database/sql`, `log/slog`, `context`, `encoding/json`, `testing`, etc. before adding a framework. Only introduce a third-party dependency when the standard library genuinely cannot do the job, and justify it in the commit/PR.
+
+```go
+// GOOD: stdlib router
+mux := http.NewServeMux()
+mux.HandleFunc("GET /blocks/{id}", handleBlock)
+http.ListenAndServe(":8080", mux)
+```
+
+Avoid pulling in gin, echo, fiber, gorm, logrus, etc. for things `net/http` and `log/slog` already cover.
+
+## Keep interfaces small
+
+Define interfaces at the consumer, not the producer. Prefer one- or two-method interfaces named for behavior (`-er` suffix). Don't pre-declare large "service" interfaces "just in case".
+
+```go
+// GOOD: small, consumer-defined
+type BlockFetcher interface {
+    BlockByNumber(ctx context.Context, n uint64) (*Block, error)
+}
+
+// BAD: kitchen-sink interface declared next to the implementation
+type EthereumService interface {
+    BlockByNumber(...) ...
+    TxByHash(...) ...
+    LogsByFilter(...) ...
+    SubscribeHeads(...) ...
+    // ...10 more methods
+}
+```
+
+## Handle errors explicitly
+
+Check every error. Wrap with `fmt.Errorf("...: %w", err)` to add context, and inspect with `errors.Is` / `errors.As`. Don't swallow errors, don't `panic` on expected failures, and don't use `_ =` to discard them.
+
+```go
+// GOOD
+block, err := client.BlockByNumber(ctx, n)
+if err != nil {
+    return fmt.Errorf("fetch block %d: %w", n, err)
+}
+
+// BAD
+block, _ := client.BlockByNumber(ctx, n)
+```
+
+Return errors; log them once at the boundary that handles them. Pass `context.Context` as the first argument to anything that does I/O, and respect cancellation.
+
+## Misc
+
+- Accept interfaces, return concrete types.
+- Use short, lowercase package names; no `util`, `common`, `helpers`.
+- Keep `func` signatures small; prefer options structs over long positional arg lists.
+- Tests use the standard `testing` package and table-driven cases.
