@@ -3,13 +3,10 @@
 Real-time Ethereum blockchain indexer.
 
 > Status: early scaffolding. The `indexer` binary currently prints a banner and a
-> placeholder polling loop. See [`BACKLOG.md`](BACKLOG.md) and
-> [`PRODUCT.md`](PRODUCT.md) for the roadmap.
 
 ## Requirements
 
 - Go 1.25+
-- (optional) [`golangci-lint`](https://golangci-lint.run/) v2 for `make lint`
 
 ## Run
 
@@ -37,7 +34,6 @@ The version string is injected at link time from `git describe`. Override with
 ```sh
 make fmt            # gofmt -s -w .
 make vet            # go vet ./...
-make lint           # golangci-lint run
 make test           # go test -race -count=1 ./...
 make tidy           # go mod tidy
 ```

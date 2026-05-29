@@ -3,7 +3,7 @@
 Before opening a PR, please run:
 
 ```sh
-make fmt vet lint test
+make fmt vet test
 ```
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/),
