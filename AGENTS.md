@@ -20,13 +20,19 @@ expects `make fmt vet test` before a PR. CI (`.github/workflows/ci.yml`) runs `g
 - No secret is provisioned in this environment. The public endpoint
   `https://ethereum-rpc.publicnode.com` works from the cloud VM (egress allowed) and is handy for a
   quick end-to-end run. Prefer a user-provided provider (Infura/Alchemy) for sustained use.
-- The indexer polls on a **12s** ticker and only prints output on the first tick, so let it run
-  ~15s+ to see a `Tip block=` line and the first full-block fetch. It runs until `SIGINT`/`SIGTERM`;
-  wrap it in `timeout` for non-interactive runs.
+- Banner, config, and dial/connected messages print **immediately** on startup. The indexer then
+  polls on a **12s** ticker (`cfg.BlockTime`); poll output (`Tip block=` and the first full-block
+  fetch) appears on the **first tick**, so allow ~15s+ after connect. It runs until
+  `SIGINT`/`SIGTERM`; wrap in `timeout` for non-interactive runs.
+- Copy-pasteable end-to-end check:
+
+```sh
+ETH_INDEX_RPC_URL_ETHEREUM=https://ethereum-rpc.publicnode.com timeout 20s make run
+```
 
 ### Lint (optional, not in Makefile/CI)
-`.golangci.yml` targets golangci-lint **v2**. It is not part of the Makefile or CI and is not
-installed by the update script. Install on demand with
-`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest` then
-`golangci-lint run ./...`. Note: it currently reports pre-existing findings (unchecked
-`fmt.Fprint*` in `internal/banner` and a gofmt import-grouping issue in `internal/ethrpc`).
+`.golangci.yml` targets golangci-lint **v2**. It is not part of the Makefile or CI. Install on
+demand with `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`, ensure
+`$(go env GOPATH)/bin` is on your `PATH`, then `golangci-lint run ./...`. Note: it currently
+reports pre-existing findings (unchecked `fmt.Fprint*` in `internal/banner` and a gofmt
+import-grouping issue in `internal/ethrpc`).
