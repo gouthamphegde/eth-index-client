@@ -10,17 +10,46 @@ Real-time Ethereum blockchain indexer.
 
 ## Configuration
 
-The indexer reads the JSON-RPC endpoint for each chain from an environment
-variable. The current built-in registry ships with **Ethereum mainnet** only;
-you must export an RPC URL before running:
+The indexer reads configuration from the process environment and also loads a
+local `.env` file when one exists in the working directory. Set
+`ETH_INDEX_ENV_FILE=/path/to/file` to load a different env file instead. Real
+environment variables take precedence over values in env files, which keeps
+local development convenient while still working cleanly under CI or systemd.
 
 ```sh
-export ETH_INDEX_RPC_URL_ETHEREUM=https://your-node.example/v3/<key>
+cp .env.example .env
+$EDITOR .env
 ```
 
-The variable name follows the pattern `ETH_INDEX_RPC_URL_<UPPER(CHAIN)>`.
-Built-in defaults (chain id, finality depth, expected block time) live in
-[`internal/config`](internal/config/config.go).
+The current built-in registry ships with **Ethereum mainnet** only. The RPC URL
+variable name follows the pattern `ETH_INDEX_RPC_URL_<UPPER(CHAIN)>`, so
+Ethereum mainnet uses `ETH_INDEX_RPC_URL_ETHEREUM`. Built-in defaults (chain id,
+finality depth, expected block time) live in [`internal/config`](internal/config/config.go).
+
+## Database
+
+The indexer is backed by Postgres. A local instance is provided by
+[`docker-compose.yml`](docker-compose.yml).
+
+```sh
+docker compose up -d postgres
+make migrate-up        # apply all pending migrations
+make migrate-version   # print current schema version
+make migrate-down      # roll back exactly one migration
+```
+
+`DATABASE_URL` is required by both the indexer and the migrate subcommand —
+the binary fails fast at startup if it is unset. For local development, keep it
+in `.env`.
+
+The `search_path=evm_client,public` query parameter routes user objects into
+our dedicated `evm_client` schema (created by migration `0001`) while still
+letting `schema_migrations` and `pg_catalog` resolve from `public`.
+
+Migrations live in [`migrations/`](migrations) as numbered SQL files
+(`NNNN_name.up.sql` / `NNNN_name.down.sql`) and are embedded into the
+binary at build time, so the deployed indexer can run its own migrations
+without shipping the SQL files alongside it.
 
 ## Run
 
@@ -32,6 +61,48 @@ go run ./cmd/indexer
 
 Press `Ctrl-C` to stop; the process handles `SIGINT`/`SIGTERM` and shuts down
 cleanly.
+
+## VPS Deployment
+
+For a VPS, prefer a service manager owned env file over manually exporting
+variables in a shell. A typical systemd setup looks like this:
+
+```ini
+# /etc/eth-index-client/indexer.env
+ETH_INDEX_RPC_URL_ETHEREUM=https://your-node.example/v3/your-key
+DATABASE_URL=postgres://user:password@127.0.0.1:5432/evm_client?sslmode=disable&search_path=evm_client,public
+```
+
+```ini
+# /etc/systemd/system/eth-index-client.service
+[Unit]
+Description=Ethereum index client
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=eth-index
+WorkingDirectory=/opt/eth-index-client
+EnvironmentFile=/etc/eth-index-client/indexer.env
+ExecStart=/opt/eth-index-client/bin/indexer
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run migrations once during deploy:
+
+```sh
+sudo systemctl daemon-reload
+sudo -u eth-index env ETH_INDEX_ENV_FILE=/etc/eth-index-client/indexer.env /opt/eth-index-client/bin/indexer migrate up
+sudo systemctl enable --now eth-index-client
+```
+
+Keep `/etc/eth-index-client/indexer.env` readable only by root and the service
+user because RPC URLs and database URLs usually contain secrets.
 
 ## Build
 
@@ -56,11 +127,13 @@ make tidy           # go mod tidy
 
 ```
 cmd/
-  indexer/          # main package, thin entrypoint
+  indexer/          # main package, thin entrypoint + subcommand dispatch
 internal/
   banner/           # startup banner rendering
   config/           # per-chain config registry + env override
   ethrpc/           # go-ethereum ethclient wrapper
+  store/            # pgxpool + golang-migrate wrapper
+migrations/         # numbered SQL migrations (embedded into the binary)
 docs/               # design notes, chat transcripts, product docs
 .github/workflows/  # CI
 ```
