@@ -2,9 +2,11 @@ CREATE TABLE IF NOT EXISTS evm_client.contracts (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     chain_id BIGINT NOT NULL,
     name TEXT NOT NULL,
-    address TEXT NOT NULL,
+    address TEXT NOT NULL CHECK (address ~ '^0x[0-9a-f]{40}$'),
     contract_type TEXT NOT NULL,
-    implementation_address TEXT,
+    implementation_address TEXT CHECK (
+        implementation_address IS NULL OR implementation_address ~ '^0x[0-9a-f]{40}$'
+    ),
     UNIQUE (chain_id, address)
 );
 
@@ -13,7 +15,7 @@ CREATE TABLE IF NOT EXISTS evm_client.tokens (
     symbol TEXT NOT NULL,
     decimals SMALLINT NOT NULL,
     type TEXT NOT NULL,
-    contract_id BIGINT NOT NULL REFERENCES evm_client.contracts (id)
+    contract_id BIGINT NOT NULL UNIQUE REFERENCES evm_client.contracts (id)
 );
 
 INSERT INTO evm_client.contracts (chain_id, name, address, contract_type, implementation_address)

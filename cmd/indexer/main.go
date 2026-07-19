@@ -104,7 +104,11 @@ func run(logger *slog.Logger) error {
 	for i, tok := range tokens {
 		tokenAddrs[i] = tok.Address
 	}
-	logger.InfoContext(ctx, "loaded token registry", "tokens", len(tokens))
+	if len(tokens) == 0 {
+		logger.WarnContext(ctx, "token registry empty; only native ETH transfers will be flattened")
+	} else {
+		logger.InfoContext(ctx, "loaded token registry", "tokens", len(tokens))
+	}
 
 	blockProcessor := processor.New(client, client.ChainID(), tokenAddrs)
 	runner, err := blockindexer.New(
