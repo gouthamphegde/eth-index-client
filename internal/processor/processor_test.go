@@ -44,7 +44,7 @@ func TestProcessorProcess(t *testing.T) {
 	header := &types.Header{Number: big.NewInt(100), Time: 1_700_000_000, GasLimit: 30_000_000}
 	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
 
-	p := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1)
+	p := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1, nil)
 	got, err := p.Process(context.Background(), 100)
 	if err != nil {
 		t.Fatalf("Process: %v", err)
@@ -119,7 +119,7 @@ func TestProcessorFlattensERC20TransferIntoTransaction(t *testing.T) {
 	header := &types.Header{Number: big.NewInt(200), Time: 1_700_000_100, GasLimit: 30_000_000}
 	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
 
-	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1).Process(context.Background(), 200)
+	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1, []common.Address{token}).Process(context.Background(), 200)
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
@@ -205,11 +205,11 @@ func TestProcessorRefIDDeterministic(t *testing.T) {
 	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
 	fetcher := fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}
 
-	first, err := New(fetcher, 1).Process(context.Background(), 200)
+	first, err := New(fetcher, 1, []common.Address{token}).Process(context.Background(), 200)
 	if err != nil {
 		t.Fatalf("Process first: %v", err)
 	}
-	second, err := New(fetcher, 1).Process(context.Background(), 200)
+	second, err := New(fetcher, 1, []common.Address{token}).Process(context.Background(), 200)
 	if err != nil {
 		t.Fatalf("Process second: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestProcessorDistinctRefIDsForMultipleERC20Logs(t *testing.T) {
 	header := &types.Header{Number: big.NewInt(300), Time: 1_700_000_200, GasLimit: 30_000_000}
 	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
 
-	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1).Process(context.Background(), 300)
+	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1, []common.Address{token}).Process(context.Background(), 300)
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
@@ -320,7 +320,7 @@ func TestProcessorTransferBatchDistinctOrdinals(t *testing.T) {
 	header := &types.Header{Number: big.NewInt(400), Time: 1_700_000_300, GasLimit: 30_000_000}
 	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
 
-	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1).Process(context.Background(), 400)
+	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1, []common.Address{token}).Process(context.Background(), 400)
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
@@ -336,6 +336,71 @@ func TestProcessorTransferBatchDistinctOrdinals(t *testing.T) {
 	}
 	if first.RefID == second.RefID {
 		t.Fatal("TransferBatch rows sharing LogIndex must differ by ordinal")
+	}
+}
+
+func TestProcessorFiltersUnregisteredTokenTransfers(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	usdc := common.HexToAddress("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
+	other := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	tokenFrom := common.HexToAddress("0x1000000000000000000000000000000000000001")
+	tokenTo := common.HexToAddress("0x2000000000000000000000000000000000000002")
+	contract := common.HexToAddress("0x3000000000000000000000000000000000000003")
+
+	unsigned := types.NewTx(&types.LegacyTx{
+		Nonce: 1, To: &contract, Value: big.NewInt(0), Gas: 80_000, GasPrice: big.NewInt(2),
+	})
+	tx, err := types.SignTx(unsigned, types.LatestSignerForChainID(big.NewInt(1)), key)
+	if err != nil {
+		t.Fatalf("SignTx: %v", err)
+	}
+	transferTopic := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+	receipt := &types.Receipt{
+		Type: tx.Type(), Status: types.ReceiptStatusSuccessful,
+		CumulativeGasUsed: 80_000, GasUsed: 80_000, TxHash: tx.Hash(),
+		EffectiveGasPrice: big.NewInt(2),
+		Logs: []*types.Log{
+			{
+				Address: other, TxHash: tx.Hash(), Index: 0,
+				Topics: []common.Hash{transferTopic, common.BytesToHash(tokenFrom.Bytes()), common.BytesToHash(tokenTo.Bytes())},
+				Data:   common.LeftPadBytes(big.NewInt(999).Bytes(), 32),
+			},
+			{
+				Address: usdc, TxHash: tx.Hash(), Index: 1,
+				Topics: []common.Hash{transferTopic, common.BytesToHash(tokenFrom.Bytes()), common.BytesToHash(tokenTo.Bytes())},
+				Data:   common.LeftPadBytes(big.NewInt(1_500_000).Bytes(), 32),
+			},
+		},
+	}
+	header := &types.Header{Number: big.NewInt(500), Time: 1_700_000_400, GasLimit: 30_000_000}
+	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
+
+	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1, []common.Address{usdc}).Process(context.Background(), 500)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(got.Transactions) != 2 {
+		t.Fatalf("Transactions count = %d, want 2 (primary + registered usdc only)", len(got.Transactions))
+	}
+	if got.Transactions[0].Token != (common.Address{}) {
+		t.Fatalf("primary Token = %s, want zero", got.Transactions[0].Token)
+	}
+	if got.Transactions[1].Token != usdc {
+		t.Fatalf("token row Token = %s, want USDC %s", got.Transactions[1].Token, usdc)
+	}
+	if got.Transactions[1].Amount.Cmp(big.NewInt(1_500_000)) != 0 {
+		t.Fatalf("token amount = %s, want 1500000", got.Transactions[1].Amount)
+	}
+
+	empty, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1, nil).Process(context.Background(), 500)
+	if err != nil {
+		t.Fatalf("Process empty registry: %v", err)
+	}
+	if len(empty.Transactions) != 1 {
+		t.Fatalf("empty registry Transactions count = %d, want 1 (native only)", len(empty.Transactions))
 	}
 }
 

@@ -17,6 +17,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/ethereum/go-ethereum/common"
+
 	"github.com/gouthamphegde/eth-index-client/internal/config"
 	"github.com/gouthamphegde/eth-index-client/internal/cursor"
 	"github.com/gouthamphegde/eth-index-client/internal/ethrpc"
@@ -94,7 +96,21 @@ func run(logger *slog.Logger) error {
 	defer pool.Close()
 	logger.InfoContext(ctx, "Postgres pool ready")
 
-	blockProcessor := processor.New(client, client.ChainID())
+	tokens, err := store.RegisteredTokens(ctx, pool, client.ChainID())
+	if err != nil {
+		return fmt.Errorf("load token registry: %w", err)
+	}
+	tokenAddrs := make([]common.Address, len(tokens))
+	for i, tok := range tokens {
+		tokenAddrs[i] = tok.Address
+	}
+	if len(tokens) == 0 {
+		logger.WarnContext(ctx, "token registry empty; only native ETH transfers will be flattened")
+	} else {
+		logger.InfoContext(ctx, "loaded token registry", "tokens", len(tokens))
+	}
+
+	blockProcessor := processor.New(client, client.ChainID(), tokenAddrs)
 	runner, err := blockindexer.New(
 		client,
 		blockProcessor,
