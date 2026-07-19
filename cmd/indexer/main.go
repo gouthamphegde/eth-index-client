@@ -114,7 +114,7 @@ func run(logger *slog.Logger) error {
 	runner, err := blockindexer.New(
 		client,
 		blockProcessor,
-		handler.NewLogger(logger),
+		handler.NewPostgres(pool, logger),
 		cursor.NewFile(cfg.CursorPath),
 		blockindexer.Options{
 			Interval:         cfg.BlockTime,
