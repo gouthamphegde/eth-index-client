@@ -11,18 +11,21 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/gouthamphegde/eth-index-client/internal/config"
-	"github.com/gouthamphegde/eth-index-client/internal/cursor"
 	"github.com/gouthamphegde/eth-index-client/internal/ethrpc"
 	"github.com/gouthamphegde/eth-index-client/internal/handler"
+	"github.com/gouthamphegde/eth-index-client/internal/health"
 	blockindexer "github.com/gouthamphegde/eth-index-client/internal/indexer"
 	"github.com/gouthamphegde/eth-index-client/internal/processor"
 	"github.com/gouthamphegde/eth-index-client/internal/store"
@@ -75,6 +78,7 @@ func run(logger *slog.Logger) error {
 		"chain_id", cfg.ChainID,
 		"finality_depth", cfg.FinalityDepth,
 		"block_time", cfg.BlockTime,
+		"max_lag", cfg.MaxLag,
 		"tracing", cfg.TraceEnabled,
 	)
 
@@ -98,15 +102,15 @@ func run(logger *slog.Logger) error {
 
 	// InsertBlock's ON CONFLICT target requires migration 0004's unique key.
 	const minSchemaVersion uint = 4
-	version, dirty, err := store.MigrateVersion(dsn)
+	schemaVersion, dirty, err := store.MigrateVersion(dsn)
 	if err != nil {
 		return fmt.Errorf("check schema version: %w", err)
 	}
 	if dirty {
-		return fmt.Errorf("schema is dirty at version %d; repair before starting (indexer migrate)", version)
+		return fmt.Errorf("schema is dirty at version %d; repair before starting (indexer migrate)", schemaVersion)
 	}
-	if version < minSchemaVersion {
-		return fmt.Errorf("schema version %d is below required %d; run: indexer migrate up", version, minSchemaVersion)
+	if schemaVersion < minSchemaVersion {
+		return fmt.Errorf("schema version %d is below required %d; run: indexer migrate up", schemaVersion, minSchemaVersion)
 	}
 
 	tokens, err := store.RegisteredTokens(ctx, pool, client.ChainID())
@@ -128,11 +132,12 @@ func run(logger *slog.Logger) error {
 		client,
 		blockProcessor,
 		handler.NewPostgres(pool, logger),
-		cursor.NewFile(cfg.CursorPath),
+		store.NewBlockProgress(pool, client.ChainID()),
 		blockindexer.Options{
 			Interval:         cfg.BlockTime,
 			FinalityDepth:    cfg.FinalityDepth,
 			MaxBlocksPerTick: 25,
+			MaxLag:           cfg.MaxLag,
 			StartBlock:       cfg.StartBlock,
 			Logger:           logger,
 		},
@@ -140,7 +145,45 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if err := runner.Run(ctx); err != nil {
+
+	readiness := map[string]health.Check{
+		"postgres": func(ctx context.Context) error {
+			c, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			return pool.Ping(c)
+		},
+		"rpc": func(ctx context.Context) error {
+			c, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			_, err := client.LatestBlockNumber(c)
+			return err
+		},
+		"indexer_initialized": func(context.Context) error {
+			if !runner.Ready() {
+				return errors.New("indexer not initialized")
+			}
+			return nil
+		},
+		"indexer_fresh": func(context.Context) error {
+			last := runner.LastTick()
+			if last.IsZero() {
+				return errors.New("no successful tick yet")
+			}
+			if d := time.Since(last); d > 3*cfg.BlockTime {
+				return fmt.Errorf("no successful tick in %s", d)
+			}
+			return nil
+		},
+	}
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return health.New(config.HTTPAddr(), logger, readiness).Run(gctx)
+	})
+	g.Go(func() error {
+		return runner.Run(gctx)
+	})
+	if err := g.Wait(); err != nil {
 		return err
 	}
 	logger.Info("shutting down")

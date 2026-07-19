@@ -3,9 +3,11 @@
 ## Cursor Cloud specific instructions
 
 `eth-index-client` is a single Go module (Go 1.25, see `go.mod`) that builds one binary, `indexer`
-(`cmd/indexer`), a real-time Ethereum blockchain indexer. There is no HTTP server, database, or
-inbound port today. The `postgres`/`valkey` services in `docker-compose.yml` are scaffolding for
-future work and are **not** wired into the code — you do not need them to run, test, or build.
+(`cmd/indexer`), a real-time Ethereum blockchain indexer. It requires Postgres (`DATABASE_URL`) for
+block/transaction persistence and the token registry. A small health HTTP server listens on
+`:8080` by default (`ETH_INDEX_HTTP_ADDR`) with `GET /healthz` (liveness) and `GET /readyz`
+(readiness). The `valkey` service in `docker-compose.yml` is scaffolding and is **not** wired into
+the code.
 
 ### Standard commands (already documented)
 Dev/test/build commands live in the `Makefile` and `README.md`: `make vet`, `make test`,
@@ -17,13 +19,18 @@ expects `make fmt vet test` before a PR. CI (`.github/workflows/ci.yml`) runs `g
 - A reachable Ethereum JSON-RPC URL is **required** via `ETH_INDEX_RPC_URL_ETHEREUM`; the binary
   exits with an error if it is unset. The registry ships Ethereum mainnet only, and the client
   verifies the node's chain ID is 1 on dial.
+- `DATABASE_URL` is required. Resume progress is derived from `MAX(block_number)` in
+  `evm_client.blocks` (no file cursor). If the DB is empty or more than
+  `ETH_INDEX_MAX_LAG` (default 100) blocks behind tip, the indexer logs
+  `db out of sync` and starts fresh at `safeHead` (or `ETH_INDEX_START_BLOCK`).
+  That jump intentionally skips the lag gap; use `ETH_INDEX_START_BLOCK` / a
+  backfill if those blocks are needed.
 - No secret is provisioned in this environment. The public endpoint
   `https://ethereum-rpc.publicnode.com` works from the cloud VM (egress allowed) and is handy for a
   quick end-to-end run. Prefer a user-provided provider (Infura/Alchemy) for sustained use.
 - Banner, config, and dial/connected messages print **immediately** on startup. The indexer then
-  polls on a **12s** ticker (`cfg.BlockTime`); poll output (`Tip block=` and the first full-block
-  fetch) appears on the **first tick**, so allow ~15s+ after connect. It runs until
-  `SIGINT`/`SIGTERM`; wrap in `timeout` for non-interactive runs.
+  polls on a **12s** ticker (`cfg.BlockTime`); poll output appears on the **first tick**, so allow
+  ~15s+ after connect. It runs until `SIGINT`/`SIGTERM`; wrap in `timeout` for non-interactive runs.
 - Copy-pasteable end-to-end check:
 
 ```sh

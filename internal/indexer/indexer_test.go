@@ -35,26 +35,21 @@ func (h *recordingHandler) HandleBlock(_ context.Context, block *ethmodel.Enrich
 	return nil
 }
 
-type memoryCursor struct {
+type memoryProgress struct {
 	last   uint64
 	exists bool
 }
 
-func (c *memoryCursor) Last(context.Context) (uint64, bool, error) {
-	return c.last, c.exists, nil
-}
-
-func (c *memoryCursor) Set(_ context.Context, block uint64) error {
-	c.last, c.exists = block, true
-	return nil
+func (p *memoryProgress) LastIndexedBlock(context.Context) (uint64, bool, error) {
+	return p.last, p.exists, nil
 }
 
 func TestTickResumesSequentiallyThroughSafeHead(t *testing.T) {
 	processor := &recordingProcessor{}
 	handler := &recordingHandler{}
-	cursor := &memoryCursor{last: 94, exists: true}
-	runner, err := New(fakeHead(100), processor, handler, cursor, Options{
-		Interval: time.Second, FinalityDepth: 2, MaxBlocksPerTick: 10,
+	progress := &memoryProgress{last: 94, exists: true}
+	runner, err := New(fakeHead(100), processor, handler, progress, Options{
+		Interval: time.Second, FinalityDepth: 2, MaxBlocksPerTick: 10, MaxLag: 100,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -70,16 +65,20 @@ func TestTickResumesSequentiallyThroughSafeHead(t *testing.T) {
 	if !equalBlocks(handler.blocks, want) {
 		t.Errorf("handled = %v, want %v", handler.blocks, want)
 	}
-	if cursor.last != 98 {
-		t.Errorf("cursor = %d, want 98", cursor.last)
+	if !runner.Ready() {
+		t.Error("Ready = false, want true")
+	}
+	if runner.LastTick().IsZero() {
+		t.Error("LastTick is zero after successful tick")
 	}
 }
 
-func TestTickStartsAtCurrentSafeHeadWithoutCursor(t *testing.T) {
+func TestTickStartsAtCurrentSafeHeadWithoutProgress(t *testing.T) {
 	processor := &recordingProcessor{}
-	cursor := &memoryCursor{}
-	runner, err := New(fakeHead(100), processor, &recordingHandler{}, cursor, Options{
-		Interval: time.Second, FinalityDepth: 5,
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	runner, err := New(fakeHead(100), processor, &recordingHandler{}, &memoryProgress{}, Options{
+		Interval: time.Second, FinalityDepth: 5, Logger: logger,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -91,13 +90,53 @@ func TestTickStartsAtCurrentSafeHeadWithoutCursor(t *testing.T) {
 	if !equalBlocks(processor.blocks, []uint64{95}) {
 		t.Errorf("processed = %v, want [95]", processor.blocks)
 	}
+	for _, want := range []string{
+		`"msg":"db out of sync; starting fresh"`,
+		`"exists":false`,
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs = %q, want substring %q", logs.String(), want)
+		}
+	}
+}
+
+func TestTickStartsFreshWhenDBOutOfSync(t *testing.T) {
+	// Intentional data-skip: lag > MaxLag jumps to safeHead, not last+1.
+	processor := &recordingProcessor{}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	// tip=200, last=50 => lag 150 > MaxLag 100
+	runner, err := New(fakeHead(200), processor, &recordingHandler{}, &memoryProgress{last: 50, exists: true}, Options{
+		Interval: time.Second, FinalityDepth: 5, MaxLag: 100, Logger: logger,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if err := runner.tick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	// safeHead = 200 - 5 = 195 (blocks 51–194 are intentionally skipped)
+	if !equalBlocks(processor.blocks, []uint64{195}) {
+		t.Errorf("processed = %v, want [195]", processor.blocks)
+	}
+	for _, want := range []string{
+		`"msg":"db out of sync; starting fresh"`,
+		`"last_indexed":50`,
+		`"tip":200`,
+		`"max_lag":100`,
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs = %q, want substring %q", logs.String(), want)
+		}
+	}
 }
 
 func TestTickLogsBlockProcessingProgress(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	runner, err := New(fakeHead(100), &recordingProcessor{}, &recordingHandler{}, &memoryCursor{last: 96, exists: true}, Options{
-		Interval: time.Second, FinalityDepth: 2, MaxBlocksPerTick: 10, Logger: logger,
+	runner, err := New(fakeHead(100), &recordingProcessor{}, &recordingHandler{}, &memoryProgress{last: 96, exists: true}, Options{
+		Interval: time.Second, FinalityDepth: 2, MaxBlocksPerTick: 10, MaxLag: 100, Logger: logger,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

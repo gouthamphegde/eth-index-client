@@ -2,11 +2,10 @@
 
 Real-time Ethereum blockchain indexer.
 
-> Status: early scaffolding. The `indexer` binary currently prints a banner and a
-
 ## Requirements
 
 - Go 1.25+
+- Postgres (required at runtime for block/transaction persistence and resume)
 
 ## Configuration
 
@@ -21,10 +20,43 @@ cp .env.example .env
 $EDITOR .env
 ```
 
+| Variable | Required | Default | Purpose |
+|----------|----------|---------|---------|
+| `ETH_INDEX_RPC_URL_ETHEREUM` | yes | — | Ethereum JSON-RPC URL (chain id must be 1) |
+| `DATABASE_URL` | yes | — | Postgres DSN (use `search_path=evm_client,public`) |
+| `ETH_INDEX_HTTP_ADDR` | no | `:8080` | Health HTTP listen address |
+| `ETH_INDEX_START_BLOCK` | no | — | Start height when DB is empty/out of sync (else `safeHead`) |
+| `ETH_INDEX_MAX_LAG` | no | `100` | Max `tip - last_indexed` gap before starting fresh |
+| `ETH_INDEX_TRACE_ENABLED` | no | `false` | Reserved for call-trace enrichment |
+
 The current built-in registry ships with **Ethereum mainnet** only. The RPC URL
-variable name follows the pattern `ETH_INDEX_RPC_URL_<UPPER(CHAIN)>`, so
-Ethereum mainnet uses `ETH_INDEX_RPC_URL_ETHEREUM`. Built-in defaults (chain id,
-finality depth, expected block time) live in [`internal/config`](internal/config/config.go).
+variable name follows the pattern `ETH_INDEX_RPC_URL_<UPPER(CHAIN)>`. Built-in
+defaults (chain id, finality depth, expected block time) live in
+[`internal/config`](internal/config/config.go).
+
+`ETH_INDEX_CURSOR_PATH` / the file cursor are **removed**. Resume progress comes
+from `MAX(block_number)` in `evm_client.blocks` for the chain.
+
+### Resume / out-of-sync behavior
+
+On startup the indexer reads `MAX(block_number)` from `evm_client.blocks`:
+
+- If a max exists and `tip - last <= ETH_INDEX_MAX_LAG` → resume at `last + 1`.
+- Otherwise (empty table, or lag too large) → log `db out of sync` and **start
+  fresh** at `ETH_INDEX_START_BLOCK` if set, else `tip - FinalityDepth`
+  (`safeHead`). Blocks between `last` and the new start are **not** backfilled.
+
+`MAX(block_number)` is gap-blind: holes below the max are not detected. After a
+crash or an out-of-sync jump, verify continuity (or backfill) before relying on
+the table as a complete history.
+
+### Health endpoints
+
+While the indexer runs it serves:
+
+- `GET /healthz` — liveness (always 200 while the process is up)
+- `GET /readyz` — readiness (Postgres ping, RPC tip fetch, indexer initialized,
+  successful tick within `3 × BlockTime`)
 
 ## Database
 
@@ -62,6 +94,11 @@ go run ./cmd/indexer
 Press `Ctrl-C` to stop; the process handles `SIGINT`/`SIGTERM` and shuts down
 cleanly.
 
+```sh
+curl -s localhost:8080/healthz
+curl -s localhost:8080/readyz
+```
+
 ## VPS Deployment
 
 For a VPS, prefer a service manager owned env file over manually exporting
@@ -71,6 +108,9 @@ variables in a shell. A typical systemd setup looks like this:
 # /etc/eth-index-client/indexer.env
 ETH_INDEX_RPC_URL_ETHEREUM=https://your-node.example/v3/your-key
 DATABASE_URL=postgres://user:password@127.0.0.1:5432/evm_client?sslmode=disable&search_path=evm_client,public
+ETH_INDEX_HTTP_ADDR=:8080
+# Optional: ETH_INDEX_MAX_LAG=100
+# Optional: ETH_INDEX_START_BLOCK=...
 ```
 
 ```ini
@@ -104,6 +144,12 @@ sudo systemctl enable --now eth-index-client
 Keep `/etc/eth-index-client/indexer.env` readable only by root and the service
 user because RPC URLs and database URLs usually contain secrets.
 
+If the process was down long enough that `tip - last_indexed > ETH_INDEX_MAX_LAG`,
+it will start fresh at `safeHead` (or `ETH_INDEX_START_BLOCK`). To backfill the
+skipped range, run a one-off with `ETH_INDEX_START_BLOCK` set to the first missing
+height (and ensure MaxLag covers the remaining gap), or insert/repair rows
+manually before restarting.
+
 ## Build
 
 ```sh
@@ -132,7 +178,11 @@ internal/
   banner/           # startup banner rendering
   config/           # per-chain config registry + env override
   ethrpc/           # go-ethereum ethclient wrapper
-  store/            # pgxpool + golang-migrate wrapper
+  handler/          # block sinks (Postgres writer, logger)
+  health/           # /healthz and /readyz HTTP probes
+  indexer/          # poll loop + resume logic
+  processor/        # block enrichment
+  store/            # pgxpool, migrations, progress, inserts
 migrations/         # numbered SQL migrations (embedded into the binary)
 docs/               # design notes, chat transcripts, product docs
 .github/workflows/  # CI

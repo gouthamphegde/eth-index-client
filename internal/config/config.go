@@ -44,8 +44,10 @@ type Chain struct {
 	BlockTime time.Duration
 
 	TraceEnabled bool
-	CursorPath   string
 	StartBlock   *uint64
+	// MaxLag is the maximum tip-last gap allowed before starting fresh.
+	// Zero means "use the indexer default" (100).
+	MaxLag uint64
 }
 
 // Sentinel errors returned by this package. Callers should use errors.Is.
@@ -62,10 +64,14 @@ const rpcURLEnvPrefix = "ETH_INDEX_RPC_URL_"
 // DatabaseURLEnv is the env var that supplies the Postgres DSN.
 const DatabaseURLEnv = "DATABASE_URL"
 
+// HTTPAddrEnv is the env var that supplies the health HTTP listen address.
+const HTTPAddrEnv = "ETH_INDEX_HTTP_ADDR"
+
 const (
 	traceEnabledEnv = "ETH_INDEX_TRACE_ENABLED"
-	cursorPathEnv   = "ETH_INDEX_CURSOR_PATH"
 	startBlockEnv   = "ETH_INDEX_START_BLOCK"
+	maxLagEnv       = "ETH_INDEX_MAX_LAG"
+	defaultHTTPAddr = ":8080"
 )
 
 // registry holds the built-in defaults for known chains. RPCURL is left
@@ -106,10 +112,6 @@ func Load(name string) (Chain, error) {
 	if c.RPCURL == "" {
 		return Chain{}, fmt.Errorf("config: %s: %w (set %s)", c.Name, ErrMissingRPCURL, envKey)
 	}
-	c.CursorPath = strings.TrimSpace(os.Getenv(cursorPathEnv))
-	if c.CursorPath == "" {
-		c.CursorPath = ".eth-index/cursor-" + c.Name + ".json"
-	}
 	if raw := strings.TrimSpace(os.Getenv(traceEnabledEnv)); raw != "" {
 		c.TraceEnabled, err = strconv.ParseBool(raw)
 		if err != nil {
@@ -123,6 +125,16 @@ func Load(name string) (Chain, error) {
 		}
 		c.StartBlock = &start
 	}
+	if raw := strings.TrimSpace(os.Getenv(maxLagEnv)); raw != "" {
+		lag, parseErr := strconv.ParseUint(raw, 10, 64)
+		if parseErr != nil {
+			return Chain{}, fmt.Errorf("config: parse %s: %w", maxLagEnv, parseErr)
+		}
+		if lag == 0 {
+			return Chain{}, fmt.Errorf("config: %s must be > 0", maxLagEnv)
+		}
+		c.MaxLag = lag
+	}
 	return c, nil
 }
 
@@ -133,6 +145,14 @@ func DatabaseURL() (string, error) {
 		return "", fmt.Errorf("%s is required", DatabaseURLEnv)
 	}
 	return dsn, nil
+}
+
+// HTTPAddr returns the health HTTP listen address.
+func HTTPAddr() string {
+	if addr := strings.TrimSpace(os.Getenv(HTTPAddrEnv)); addr != "" {
+		return addr
+	}
+	return defaultHTTPAddr
 }
 
 // Chains returns the sorted names of every registered chain.
