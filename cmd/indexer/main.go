@@ -94,10 +94,7 @@ func run(logger *slog.Logger) error {
 	defer pool.Close()
 	logger.InfoContext(ctx, "Postgres pool ready")
 
-	blockProcessor, err := processor.New(client, processor.ProcessorOptions{TraceEnabled: cfg.TraceEnabled})
-	if err != nil {
-		return err
-	}
+	blockProcessor := processor.New(client, client.ChainID())
 	runner, err := blockindexer.New(
 		client,
 		blockProcessor,

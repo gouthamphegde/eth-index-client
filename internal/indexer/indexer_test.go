@@ -23,7 +23,7 @@ type recordingProcessor struct {
 
 func (p *recordingProcessor) Process(_ context.Context, number uint64) (*ethmodel.EnrichedBlock, error) {
 	p.blocks = append(p.blocks, number)
-	return &ethmodel.EnrichedBlock{Number: number}, nil
+	return &ethmodel.EnrichedBlock{Block: ethmodel.Block{Number: number}}, nil
 }
 
 type recordingHandler struct {
@@ -31,7 +31,7 @@ type recordingHandler struct {
 }
 
 func (h *recordingHandler) HandleBlock(_ context.Context, block *ethmodel.EnrichedBlock) error {
-	h.blocks = append(h.blocks, block.Number)
+	h.blocks = append(h.blocks, block.Block.Number)
 	return nil
 }
 
