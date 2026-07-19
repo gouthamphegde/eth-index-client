@@ -54,6 +54,9 @@ var (
 // ETH_INDEX_RPC_URL_ETHEREUM.
 const rpcURLEnvPrefix = "ETH_INDEX_RPC_URL_"
 
+// DatabaseURLEnv is the env var that supplies the Postgres DSN.
+const DatabaseURLEnv = "DATABASE_URL"
+
 // registry holds the built-in defaults for known chains. RPCURL is left
 // empty: callers must use Load (or set Chain.RPCURL themselves) to dial.
 var registry = map[string]Chain{
@@ -93,6 +96,15 @@ func Load(name string) (Chain, error) {
 		return Chain{}, fmt.Errorf("config: %s: %w (set %s)", c.Name, ErrMissingRPCURL, envKey)
 	}
 	return c, nil
+}
+
+// DatabaseURL returns the configured Postgres DSN.
+func DatabaseURL() (string, error) {
+	dsn := strings.TrimSpace(os.Getenv(DatabaseURLEnv))
+	if dsn == "" {
+		return "", fmt.Errorf("%s is required", DatabaseURLEnv)
+	}
+	return dsn, nil
 }
 
 // Chains returns the sorted names of every registered chain.

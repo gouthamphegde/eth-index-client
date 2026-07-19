@@ -12,10 +12,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/gouthamphegde/eth-index-client/internal/config"
+	"math/big"
 )
 
 // ErrChainIDMismatch is returned when the remote node reports a chain id

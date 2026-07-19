@@ -1,4 +1,4 @@
-.PHONY: run build test fmt vet lint tidy clean
+.PHONY: run build test fmt vet lint tidy clean migrate-up migrate-down migrate-version
 
 BIN      := bin/indexer
 PKG      := ./...
@@ -27,3 +27,12 @@ tidy:
 
 clean:
 	rm -rf bin dist coverage.out coverage.html
+
+migrate-up:
+	go run $(CMD) migrate up
+
+migrate-down:
+	go run $(CMD) migrate down
+
+migrate-version:
+	go run $(CMD) migrate version

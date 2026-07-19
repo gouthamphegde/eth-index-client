@@ -128,3 +128,25 @@ func TestChains(t *testing.T) {
 		t.Errorf("Chains() = %v, want to contain %q", got, "ethereum")
 	}
 }
+
+func TestDatabaseURL(t *testing.T) {
+	t.Run("present", func(t *testing.T) {
+		t.Setenv(DatabaseURLEnv, " postgres://example ")
+
+		got, err := DatabaseURL()
+		if err != nil {
+			t.Fatalf("DatabaseURL unexpected err: %v", err)
+		}
+		if got != "postgres://example" {
+			t.Errorf("DatabaseURL = %q, want trimmed value", got)
+		}
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		t.Setenv(DatabaseURLEnv, " ")
+
+		if _, err := DatabaseURL(); err == nil {
+			t.Fatal("DatabaseURL missing err = nil, want error")
+		}
+	})
+}

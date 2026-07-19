@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS evm_client.blocks;
+DROP SCHEMA IF EXISTS evm_client RESTRICT;
