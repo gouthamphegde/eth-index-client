@@ -12,11 +12,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
-	"github.com/gouthamphegde/eth-index-client/internal/banner"
 	"github.com/gouthamphegde/eth-index-client/internal/config"
 	"github.com/gouthamphegde/eth-index-client/internal/cursor"
 	"github.com/gouthamphegde/eth-index-client/internal/ethrpc"
@@ -35,16 +35,17 @@ const chainName = "ethereum"
 
 func main() {
 	args := os.Args[1:]
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	if err := config.LoadStartupEnv(); err != nil {
-		fmt.Fprintln(os.Stderr, "indexer:", err)
+		logger.Error("load startup environment", "error", err)
 		os.Exit(1)
 	}
 
 	var err error
 	switch {
 	case len(args) == 0:
-		err = run()
+		err = run(logger)
 	case args[0] == "migrate":
 		err = runMigrate(args[1:])
 	default:
@@ -52,30 +53,35 @@ func main() {
 	}
 
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "indexer:", err)
+		logger.Error("indexer stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	banner.Print(os.Stdout, version)
-
+func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	logger.InfoContext(ctx, "starting indexer", "version", version)
 
 	cfg, err := config.Load(chainName)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	fmt.Printf("  ➜  Loaded config: chain=%s chain_id=%d finality_depth=%d block_time=%s tracing=%t\n",
-		cfg.Name, cfg.ChainID, cfg.FinalityDepth, cfg.BlockTime, cfg.TraceEnabled)
+	logger.InfoContext(ctx, "loaded config",
+		"chain", cfg.Name,
+		"chain_id", cfg.ChainID,
+		"finality_depth", cfg.FinalityDepth,
+		"block_time", cfg.BlockTime,
+		"tracing", cfg.TraceEnabled,
+	)
 
 	client, err := ethrpc.New(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("dial %s: %w", cfg.Name, err)
 	}
 	defer client.Close()
-	fmt.Println("  ➜  Connected.")
+	logger.InfoContext(ctx, "connected to Ethereum RPC", "chain", cfg.Name)
 
 	dsn, err := config.DatabaseURL()
 	if err != nil {
@@ -86,7 +92,7 @@ func run() error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer pool.Close()
-	fmt.Println("  ➜  Postgres pool ready.")
+	logger.InfoContext(ctx, "Postgres pool ready")
 
 	blockProcessor, err := processor.New(client, processor.ProcessorOptions{TraceEnabled: cfg.TraceEnabled})
 	if err != nil {
@@ -95,14 +101,14 @@ func run() error {
 	runner, err := blockindexer.New(
 		client,
 		blockProcessor,
-		handler.NewLogger(os.Stdout),
+		handler.NewLogger(logger),
 		cursor.NewFile(cfg.CursorPath),
 		blockindexer.Options{
 			Interval:         cfg.BlockTime,
 			FinalityDepth:    cfg.FinalityDepth,
 			MaxBlocksPerTick: 25,
 			StartBlock:       cfg.StartBlock,
-			ErrorWriter:      os.Stderr,
+			Logger:           logger,
 		},
 	)
 	if err != nil {
@@ -111,7 +117,7 @@ func run() error {
 	if err := runner.Run(ctx); err != nil {
 		return err
 	}
-	fmt.Println("  ➜  Shutting down.")
+	logger.Info("shutting down")
 	return nil
 }
 

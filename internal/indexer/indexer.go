@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"time"
 
@@ -35,7 +36,7 @@ type Options struct {
 	FinalityDepth    uint64
 	MaxBlocksPerTick uint64
 	StartBlock       *uint64
-	ErrorWriter      io.Writer
+	Logger           *slog.Logger
 }
 
 // Indexer polls the chain and processes safe blocks in order.
@@ -57,8 +58,8 @@ func New(head headReader, processor blockProcessor, handler Handler, cursor bloc
 	if options.MaxBlocksPerTick == 0 {
 		options.MaxBlocksPerTick = 25
 	}
-	if options.ErrorWriter == nil {
-		options.ErrorWriter = io.Discard
+	if options.Logger == nil {
+		options.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Indexer{head: head, processor: processor, handler: handler, cursor: cursor, options: options}, nil
 }
@@ -70,9 +71,7 @@ func (i *Indexer) Run(ctx context.Context) error {
 
 	for {
 		if err := i.tick(ctx); err != nil && ctx.Err() == nil {
-			if _, writeErr := fmt.Fprintf(i.options.ErrorWriter, "  ✗  index blocks: %v\n", err); writeErr != nil {
-				return fmt.Errorf("indexer: write error: %w", writeErr)
-			}
+			i.options.Logger.ErrorContext(ctx, "index blocks", "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -98,7 +97,18 @@ func (i *Indexer) tick(ctx context.Context) error {
 	}
 
 	var processed uint64
+	var batchStarted time.Time
+	var first uint64
 	for i.next <= safeHead && processed < i.options.MaxBlocksPerTick {
+		if processed == 0 {
+			first = i.next
+			batchStarted = time.Now()
+			i.options.Logger.InfoContext(ctx, "processing blocks",
+				"from_block", first,
+				"safe_head", safeHead,
+				"tip", tip,
+			)
+		}
 		block, err := i.processor.Process(ctx, i.next)
 		if err != nil {
 			return err
@@ -114,6 +124,14 @@ func (i *Indexer) tick(ctx context.Context) error {
 			return nil
 		}
 		i.next++
+	}
+	if processed > 0 {
+		i.options.Logger.InfoContext(ctx, "processed blocks",
+			"from_block", first,
+			"to_block", first+processed-1,
+			"count", processed,
+			"elapsed_ms", time.Since(batchStarted).Milliseconds(),
+		)
 	}
 	return nil
 }
@@ -133,6 +151,10 @@ func (i *Indexer) initialize(ctx context.Context, safeHead uint64) error {
 	default:
 		i.next = safeHead
 	}
+	i.options.Logger.InfoContext(ctx, "indexer ready",
+		"next_block", i.next,
+		"safe_head", safeHead,
+	)
 	i.ready = true
 	return nil
 }

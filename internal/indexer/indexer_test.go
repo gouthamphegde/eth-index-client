@@ -1,7 +1,10 @@
 package indexer
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,6 +90,37 @@ func TestTickStartsAtCurrentSafeHeadWithoutCursor(t *testing.T) {
 	}
 	if !equalBlocks(processor.blocks, []uint64{95}) {
 		t.Errorf("processed = %v, want [95]", processor.blocks)
+	}
+}
+
+func TestTickLogsBlockProcessingProgress(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	runner, err := New(fakeHead(100), &recordingProcessor{}, &recordingHandler{}, &memoryCursor{last: 96, exists: true}, Options{
+		Interval: time.Second, FinalityDepth: 2, MaxBlocksPerTick: 10, Logger: logger,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	if err := runner.tick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	for _, want := range []string{
+		`"msg":"indexer ready"`,
+		`"next_block":97`,
+		`"safe_head":98`,
+		`"msg":"processing blocks"`,
+		`"from_block":97`,
+		`"tip":100`,
+		`"msg":"processed blocks"`,
+		`"to_block":98`,
+		`"count":2`,
+		`"elapsed_ms":`,
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs = %q, want substring %q", logs.String(), want)
+		}
 	}
 }
 
