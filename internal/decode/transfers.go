@@ -24,15 +24,21 @@ func Transfers(tx *types.Transaction, receipt *types.Receipt, from common.Addres
 	}
 
 	transfers := make([]ethmodel.Transfer, 0, len(receipt.Logs)+1)
-	if tx.To() != nil && tx.Value().Sign() > 0 {
-		transfers = append(transfers, ethmodel.Transfer{
-			TxHash:   tx.Hash(),
-			LogIndex: -1,
-			Kind:     ethmodel.TransferNative,
-			From:     from,
-			To:       *tx.To(),
-			Amount:   new(big.Int).Set(tx.Value()),
-		})
+	if tx.Value().Sign() > 0 {
+		to := tx.To()
+		if to == nil && receipt.ContractAddress != (common.Address{}) {
+			to = &receipt.ContractAddress
+		}
+		if to != nil {
+			transfers = append(transfers, ethmodel.Transfer{
+				TxHash:   tx.Hash(),
+				LogIndex: -1,
+				Kind:     ethmodel.TransferNative,
+				From:     from,
+				To:       *to,
+				Amount:   new(big.Int).Set(tx.Value()),
+			})
+		}
 	}
 
 	for _, log := range receipt.Logs {

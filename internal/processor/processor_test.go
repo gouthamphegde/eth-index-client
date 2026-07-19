@@ -8,7 +8,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/trie"
 )
 
 type fakeFetcher struct {
@@ -40,7 +39,7 @@ func TestProcessorProcess(t *testing.T) {
 		CumulativeGasUsed: 21_000, GasUsed: 21_000, TxHash: tx.Hash(),
 	}
 	header := &types.Header{Number: big.NewInt(100), Time: 1_700_000_000, GasLimit: 30_000_000}
-	block := types.NewBlock(header, &types.Body{Transactions: []*types.Transaction{tx}}, []*types.Receipt{receipt}, trie.NewStackTrie(nil))
+	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
 
 	p, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, ProcessorOptions{})
 	if err != nil {
