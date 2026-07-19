@@ -17,30 +17,13 @@ var (
 	transferBatchTopic  = crypto.Keccak256Hash([]byte("TransferBatch(address,address,address,uint256[],uint256[])"))
 )
 
-// Transfers derives successful native and token transfers for a transaction.
-func Transfers(tx *types.Transaction, receipt *types.Receipt, from common.Address) []ethmodel.Transfer {
+// Transfers derives successful token transfers from a transaction receipt.
+func Transfers(receipt *types.Receipt) []ethmodel.Transfer {
 	if receipt.Status != types.ReceiptStatusSuccessful {
 		return nil
 	}
 
-	transfers := make([]ethmodel.Transfer, 0, len(receipt.Logs)+1)
-	if tx.Value().Sign() > 0 {
-		to := tx.To()
-		if to == nil && receipt.ContractAddress != (common.Address{}) {
-			to = &receipt.ContractAddress
-		}
-		if to != nil {
-			transfers = append(transfers, ethmodel.Transfer{
-				TxHash:   tx.Hash(),
-				LogIndex: -1,
-				Kind:     ethmodel.TransferNative,
-				From:     from,
-				To:       *to,
-				Amount:   new(big.Int).Set(tx.Value()),
-			})
-		}
-	}
-
+	transfers := make([]ethmodel.Transfer, 0, len(receipt.Logs))
 	for _, log := range receipt.Logs {
 		if len(log.Topics) == 0 {
 			continue

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/google/uuid"
 )
 
 // TransferKind identifies the asset standard used by a logical transfer.
@@ -18,35 +19,41 @@ const (
 	TransferERC1155 TransferKind = "erc1155"
 )
 
-// EnrichedBlock combines block metadata, transactions, and logical transfers.
-type EnrichedBlock struct {
-	Number       uint64
-	Hash         common.Hash
-	ParentHash   common.Hash
-	Timestamp    time.Time
-	Transactions []Transaction
-	Transfers    []Transfer
+// Placeholder defaults until block finality / processing status are wired up.
+const (
+	BlockStateFinalized    = "finalized"
+	BlockProcessingPending = "pending"
+)
+
+// Block holds the metadata for one indexed block.
+type Block struct {
+	ChainID          uint64
+	Number           uint64
+	Hash             common.Hash
+	ParentHash       common.Hash
+	Time             time.Time
+	State            string
+	ProcessingStatus string
 }
 
-// Transaction records transaction intent and its execution result.
+// Transaction is one flattened value movement (native or token) within a block.
 type Transaction struct {
-	Hash    common.Hash
-	From    common.Address
-	To      *common.Address
-	Value   *big.Int
-	Input   []byte
-	Status  uint64
-	GasUsed uint64
-	Logs    []Log
-	Calls   []Call
+	RefID       uuid.UUID
+	TxHash      common.Hash
+	From        common.Address
+	To          *common.Address
+	Amount      *big.Int
+	Fee         *big.Int
+	Token       common.Address // zero address == native asset
+	BlockHash   common.Hash
+	BlockHeight uint64
+	ChainID     uint64
 }
 
-// Log is an event emitted during transaction execution.
-type Log struct {
-	Address common.Address
-	Topics  []common.Hash
-	Data    []byte
-	Index   uint
+// EnrichedBlock combines block metadata with its flattened transactions.
+type EnrichedBlock struct {
+	Block        Block
+	Transactions []Transaction
 }
 
 // Transfer is a normalized native or token value movement.

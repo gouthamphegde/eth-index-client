@@ -18,13 +18,12 @@ func NewLogger(logger *slog.Logger) *Logger {
 	return &Logger{logger: logger}
 }
 
-// HandleBlock logs the block's transaction and transfer counts.
+// HandleBlock logs the block's transaction count.
 func (l *Logger) HandleBlock(ctx context.Context, block *ethmodel.EnrichedBlock) error {
 	l.logger.InfoContext(ctx, "processed block",
-		"block_number", block.Number,
-		"block_hash", block.Hash.Hex(),
+		"block_number", block.Block.Number,
+		"block_hash", block.Block.Hash.Hex(),
 		"transactions", len(block.Transactions),
-		"transfers", len(block.Transfers),
 	)
 	return nil
 }

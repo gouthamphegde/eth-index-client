@@ -31,8 +31,9 @@ var ErrChainIDMismatch = errors.New("chain id mismatch")
 // It is safe for concurrent use by multiple goroutines (the underlying
 // ethclient is itself safe).
 type Client struct {
-	ec  *ethclient.Client
-	rpc *rpc.Client
+	ec      *ethclient.Client
+	rpc     *rpc.Client
+	chainID uint64
 }
 
 // New dials the JSON-RPC endpoint in cfg and verifies that the remote node
@@ -58,11 +59,14 @@ func New(ctx context.Context, cfg config.Chain) (*Client, error) {
 		return nil, fmt.Errorf("ethrpc: %s: %w: want %d, got %s", cfg.Name, ErrChainIDMismatch, cfg.ChainID, remote)
 	}
 
-	return &Client{ec: ec, rpc: raw}, nil
+	return &Client{ec: ec, rpc: raw, chainID: cfg.ChainID}, nil
 }
 
 // Close releases the underlying RPC connection.
 func (c *Client) Close() { c.ec.Close() }
+
+// ChainID returns the chain id this client was configured for.
+func (c *Client) ChainID() uint64 { return c.chainID }
 
 // LatestBlockNumber returns the head block number reported by the node.
 func (c *Client) LatestBlockNumber(ctx context.Context) (uint64, error) {
