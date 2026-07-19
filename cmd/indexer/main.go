@@ -96,6 +96,19 @@ func run(logger *slog.Logger) error {
 	defer pool.Close()
 	logger.InfoContext(ctx, "Postgres pool ready")
 
+	// InsertBlock's ON CONFLICT target requires migration 0004's unique key.
+	const minSchemaVersion uint = 4
+	version, dirty, err := store.MigrateVersion(dsn)
+	if err != nil {
+		return fmt.Errorf("check schema version: %w", err)
+	}
+	if dirty {
+		return fmt.Errorf("schema is dirty at version %d; repair before starting (indexer migrate)", version)
+	}
+	if version < minSchemaVersion {
+		return fmt.Errorf("schema version %d is below required %d; run: indexer migrate up", version, minSchemaVersion)
+	}
+
 	tokens, err := store.RegisteredTokens(ctx, pool, client.ChainID())
 	if err != nil {
 		return fmt.Errorf("load token registry: %w", err)
@@ -114,7 +127,7 @@ func run(logger *slog.Logger) error {
 	runner, err := blockindexer.New(
 		client,
 		blockProcessor,
-		handler.NewLogger(logger),
+		handler.NewPostgres(pool, logger),
 		cursor.NewFile(cfg.CursorPath),
 		blockindexer.Options{
 			Interval:         cfg.BlockTime,

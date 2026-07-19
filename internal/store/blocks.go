@@ -1,0 +1,101 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/jackc/pgx/v5"
+
+	ethmodel "github.com/gouthamphegde/eth-index-client/internal/eth"
+)
+
+// InsertBlock writes one block row. Reprocessing is a no-op via ON CONFLICT.
+//
+// DO NOTHING (rather than DO UPDATE) is intentional: the indexer only processes
+// blocks past FinalityDepth, so a different hash at the same height is out of
+// scope. Crash reprocessing rewrites the same finalized content.
+func InsertBlock(ctx context.Context, tx pgx.Tx, b ethmodel.Block) error {
+	const q = `
+INSERT INTO evm_client.blocks (
+    chain_id, block_number, block_hash, parent_hash,
+    block_time, block_state, block_processing_status
+) VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (chain_id, block_number) DO NOTHING`
+
+	_, err := tx.Exec(ctx, q,
+		b.ChainID,
+		b.Number,
+		strings.ToLower(b.Hash.Hex()),
+		strings.ToLower(b.ParentHash.Hex()),
+		b.Time,
+		b.State,
+		b.ProcessingStatus,
+	)
+	if err != nil {
+		return fmt.Errorf("store: insert block %d: %w", b.Number, err)
+	}
+	return nil
+}
+
+// InsertTransactions batch-inserts flattened transfer rows.
+// Empty slices are a no-op so blocks with no matched rows still succeed.
+//
+// Rows are keyed by deterministic ref_id; ON CONFLICT DO NOTHING makes
+// reprocessing safe. There is no cleanup path for orphaned rows after a reorg
+// because the indexer only writes finalized blocks (see InsertBlock).
+func InsertTransactions(ctx context.Context, tx pgx.Tx, rows []ethmodel.Transaction) error {
+	if len(rows) == 0 {
+		return nil
+	}
+
+	const q = `
+INSERT INTO evm_client.transactions (
+    ref_id, tx_hash, from_address, to_address,
+    amount, fee, token, block_hash, block_height, chain_id
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (ref_id) DO NOTHING`
+
+	batch := &pgx.Batch{}
+	for _, row := range rows {
+		var toAddr any
+		if row.To != nil {
+			toAddr = addressHex(*row.To)
+		}
+		amount := "0"
+		if row.Amount != nil {
+			amount = row.Amount.String()
+		}
+		fee := "0"
+		if row.Fee != nil {
+			fee = row.Fee.String()
+		}
+		batch.Queue(q,
+			row.RefID,
+			strings.ToLower(row.TxHash.Hex()),
+			addressHex(row.From),
+			toAddr,
+			amount,
+			fee,
+			addressHex(row.Token),
+			strings.ToLower(row.BlockHash.Hex()),
+			row.BlockHeight,
+			row.ChainID,
+		)
+	}
+
+	br := tx.SendBatch(ctx, batch)
+	defer br.Close()
+
+	for i := 0; i < len(rows); i++ {
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("store: insert transaction %s: %w", rows[i].RefID, err)
+		}
+	}
+	return nil
+}
+
+func addressHex(addr common.Address) string {
+	return strings.ToLower(addr.Hex())
+}

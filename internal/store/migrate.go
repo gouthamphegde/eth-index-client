@@ -101,6 +101,16 @@ func newMigrator(dsn string) (*migrate.Migrate, func(), error) {
 // the scheme golang-migrate's pgx/v5 driver registers itself under (pgx5://).
 // Other schemes are returned unchanged so callers can pass a pre-formed URL
 // if they really want to.
+//
+// It also pins the connection's search_path to public. golang-migrate records
+// its schema_migrations bookkeeping in current_schema() as resolved when it
+// connects; with a caller search_path of "evm_client,public" that resolves to
+// public before migration 0001 creates the evm_client schema but to evm_client
+// afterwards. Two runs (e.g. parallel test packages) would then track versions
+// in different tables and re-apply migrations, so we force public to keep the
+// bookkeeping table stable and the driver's advisory lock shared across runs.
+// Migrations fully qualify their objects with evm_client, so they do not rely
+// on search_path.
 func pgxMigrateDSN(dsn string) (string, error) {
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -110,5 +120,8 @@ func pgxMigrateDSN(dsn string) (string, error) {
 	case "postgres", "postgresql":
 		u.Scheme = "pgx5"
 	}
+	q := u.Query()
+	q.Set("search_path", "public")
+	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
