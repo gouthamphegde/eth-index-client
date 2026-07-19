@@ -20,8 +20,11 @@ expects `make fmt vet test` before a PR. CI (`.github/workflows/ci.yml`) runs `g
   exits with an error if it is unset. The registry ships Ethereum mainnet only, and the client
   verifies the node's chain ID is 1 on dial.
 - `DATABASE_URL` is required. Resume progress is derived from `MAX(block_number)` in
-  `evm_client.blocks` (no file cursor). If the DB is empty or more than 100 blocks behind tip, the
-  indexer logs `db out of sync` and starts fresh at `safeHead` (or `ETH_INDEX_START_BLOCK`).
+  `evm_client.blocks` (no file cursor). If the DB is empty or more than
+  `ETH_INDEX_MAX_LAG` (default 100) blocks behind tip, the indexer logs
+  `db out of sync` and starts fresh at `safeHead` (or `ETH_INDEX_START_BLOCK`).
+  That jump intentionally skips the lag gap; use `ETH_INDEX_START_BLOCK` / a
+  backfill if those blocks are needed.
 - No secret is provisioned in this environment. The public endpoint
   `https://ethereum-rpc.publicnode.com` works from the cloud VM (egress allowed) and is handy for a
   quick end-to-end run. Prefer a user-provided provider (Infura/Alchemy) for sustained use.

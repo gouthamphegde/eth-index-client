@@ -115,6 +115,8 @@ func (i *Indexer) tick(ctx context.Context) error {
 		return fmt.Errorf("get latest block: %w", err)
 	}
 	if tip < i.options.FinalityDepth {
+		// Still counts as a successful poll so /readyz stays green on shallow chains.
+		i.lastTick.Store(time.Now().UnixNano())
 		return nil
 	}
 	safeHead := tip - i.options.FinalityDepth
@@ -168,6 +170,8 @@ func (i *Indexer) initialize(ctx context.Context, tip, safeHead uint64) error {
 	case exists && last <= tip && tip-last <= i.options.MaxLag:
 		i.next = last + 1
 	default:
+		// Intentional: when lag exceeds MaxLag (or DB is empty), abandon catch-up
+		// and jump to safeHead/StartBlock. Blocks between last and next are skipped.
 		i.options.Logger.WarnContext(ctx, "db out of sync; starting fresh",
 			"exists", exists,
 			"last_indexed", last,

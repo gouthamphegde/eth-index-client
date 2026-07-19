@@ -45,6 +45,9 @@ type Chain struct {
 
 	TraceEnabled bool
 	StartBlock   *uint64
+	// MaxLag is the maximum tip-last gap allowed before starting fresh.
+	// Zero means "use the indexer default" (100).
+	MaxLag uint64
 }
 
 // Sentinel errors returned by this package. Callers should use errors.Is.
@@ -67,6 +70,7 @@ const HTTPAddrEnv = "ETH_INDEX_HTTP_ADDR"
 const (
 	traceEnabledEnv = "ETH_INDEX_TRACE_ENABLED"
 	startBlockEnv   = "ETH_INDEX_START_BLOCK"
+	maxLagEnv       = "ETH_INDEX_MAX_LAG"
 	defaultHTTPAddr = ":8080"
 )
 
@@ -120,6 +124,16 @@ func Load(name string) (Chain, error) {
 			return Chain{}, fmt.Errorf("config: parse %s: %w", startBlockEnv, parseErr)
 		}
 		c.StartBlock = &start
+	}
+	if raw := strings.TrimSpace(os.Getenv(maxLagEnv)); raw != "" {
+		lag, parseErr := strconv.ParseUint(raw, 10, 64)
+		if parseErr != nil {
+			return Chain{}, fmt.Errorf("config: parse %s: %w", maxLagEnv, parseErr)
+		}
+		if lag == 0 {
+			return Chain{}, fmt.Errorf("config: %s must be > 0", maxLagEnv)
+		}
+		c.MaxLag = lag
 	}
 	return c, nil
 }

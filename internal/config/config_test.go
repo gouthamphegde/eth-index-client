@@ -133,6 +133,7 @@ func TestLoadProcessingOptions(t *testing.T) {
 	t.Setenv("ETH_INDEX_RPC_URL_ETHEREUM", "https://rpc.example/eth")
 	t.Setenv(traceEnabledEnv, "true")
 	t.Setenv(startBlockEnv, "123")
+	t.Setenv(maxLagEnv, "250")
 
 	got, err := Load("ethereum")
 	if err != nil {
@@ -143,6 +144,17 @@ func TestLoadProcessingOptions(t *testing.T) {
 	}
 	if got.StartBlock == nil || *got.StartBlock != 123 {
 		t.Errorf("StartBlock = %v, want 123", got.StartBlock)
+	}
+	if got.MaxLag != 250 {
+		t.Errorf("MaxLag = %d, want 250", got.MaxLag)
+	}
+}
+
+func TestLoadMaxLagRejectsZero(t *testing.T) {
+	t.Setenv("ETH_INDEX_RPC_URL_ETHEREUM", "https://rpc.example/eth")
+	t.Setenv(maxLagEnv, "0")
+	if _, err := Load("ethereum"); err == nil {
+		t.Fatal("Load MaxLag=0 err = nil, want error")
 	}
 }
 

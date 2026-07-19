@@ -101,6 +101,7 @@ func TestTickStartsAtCurrentSafeHeadWithoutProgress(t *testing.T) {
 }
 
 func TestTickStartsFreshWhenDBOutOfSync(t *testing.T) {
+	// Intentional data-skip: lag > MaxLag jumps to safeHead, not last+1.
 	processor := &recordingProcessor{}
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
@@ -115,7 +116,7 @@ func TestTickStartsFreshWhenDBOutOfSync(t *testing.T) {
 	if err := runner.tick(context.Background()); err != nil {
 		t.Fatalf("tick: %v", err)
 	}
-	// safeHead = 200 - 5 = 195
+	// safeHead = 200 - 5 = 195 (blocks 51–194 are intentionally skipped)
 	if !equalBlocks(processor.blocks, []uint64{195}) {
 		t.Errorf("processed = %v, want [195]", processor.blocks)
 	}

@@ -78,6 +78,7 @@ func run(logger *slog.Logger) error {
 		"chain_id", cfg.ChainID,
 		"finality_depth", cfg.FinalityDepth,
 		"block_time", cfg.BlockTime,
+		"max_lag", cfg.MaxLag,
 		"tracing", cfg.TraceEnabled,
 	)
 
@@ -136,6 +137,7 @@ func run(logger *slog.Logger) error {
 			Interval:         cfg.BlockTime,
 			FinalityDepth:    cfg.FinalityDepth,
 			MaxBlocksPerTick: 25,
+			MaxLag:           cfg.MaxLag,
 			StartBlock:       cfg.StartBlock,
 			Logger:           logger,
 		},
@@ -149,6 +151,12 @@ func run(logger *slog.Logger) error {
 			c, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
 			return pool.Ping(c)
+		},
+		"rpc": func(ctx context.Context) error {
+			c, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			_, err := client.LatestBlockNumber(c)
+			return err
 		},
 		"indexer_initialized": func(context.Context) error {
 			if !runner.Ready() {

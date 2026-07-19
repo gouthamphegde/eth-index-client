@@ -9,6 +9,10 @@ import (
 
 // LastIndexedBlock returns the highest block_number stored for chainID.
 // exists is false when no rows are present (MAX returns NULL).
+//
+// This is gap-blind: holes below MAX are not detected. Resume at MAX+1 assumes
+// the indexed range is contiguous; operators must verify continuity after crashes
+// or after an out-of-sync jump to safeHead.
 func LastIndexedBlock(ctx context.Context, pool *pgxpool.Pool, chainID uint64) (uint64, bool, error) {
 	const q = `SELECT MAX(block_number) FROM evm_client.blocks WHERE chain_id = $1`
 
