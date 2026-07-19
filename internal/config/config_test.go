@@ -132,7 +132,6 @@ func TestChains(t *testing.T) {
 func TestLoadProcessingOptions(t *testing.T) {
 	t.Setenv("ETH_INDEX_RPC_URL_ETHEREUM", "https://rpc.example/eth")
 	t.Setenv(traceEnabledEnv, "true")
-	t.Setenv(cursorPathEnv, "/tmp/indexer-cursor.json")
 	t.Setenv(startBlockEnv, "123")
 
 	got, err := Load("ethereum")
@@ -142,12 +141,24 @@ func TestLoadProcessingOptions(t *testing.T) {
 	if !got.TraceEnabled {
 		t.Error("TraceEnabled = false, want true")
 	}
-	if got.CursorPath != "/tmp/indexer-cursor.json" {
-		t.Errorf("CursorPath = %q, want /tmp/indexer-cursor.json", got.CursorPath)
-	}
 	if got.StartBlock == nil || *got.StartBlock != 123 {
 		t.Errorf("StartBlock = %v, want 123", got.StartBlock)
 	}
+}
+
+func TestHTTPAddr(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		t.Setenv(HTTPAddrEnv, "")
+		if got := HTTPAddr(); got != defaultHTTPAddr {
+			t.Errorf("HTTPAddr = %q, want %q", got, defaultHTTPAddr)
+		}
+	})
+	t.Run("override", func(t *testing.T) {
+		t.Setenv(HTTPAddrEnv, " :9090 ")
+		if got := HTTPAddr(); got != ":9090" {
+			t.Errorf("HTTPAddr = %q, want :9090", got)
+		}
+	})
 }
 
 func TestDatabaseURL(t *testing.T) {
