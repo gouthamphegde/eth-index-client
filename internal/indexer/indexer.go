@@ -70,6 +70,7 @@ func (i *Indexer) Run(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
+		// TODO(#8): distinguish transient vs permanent tick errors; backoff or fatal exit.
 		if err := i.tick(ctx); err != nil && ctx.Err() == nil {
 			i.options.Logger.ErrorContext(ctx, "index blocks", "error", err)
 		}
