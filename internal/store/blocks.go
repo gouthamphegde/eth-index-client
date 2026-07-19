@@ -12,6 +12,10 @@ import (
 )
 
 // InsertBlock writes one block row. Reprocessing is a no-op via ON CONFLICT.
+//
+// DO NOTHING (rather than DO UPDATE) is intentional: the indexer only processes
+// blocks past FinalityDepth, so a different hash at the same height is out of
+// scope. Crash reprocessing rewrites the same finalized content.
 func InsertBlock(ctx context.Context, tx pgx.Tx, b ethmodel.Block) error {
 	const q = `
 INSERT INTO evm_client.blocks (
@@ -37,6 +41,10 @@ ON CONFLICT (chain_id, block_number) DO NOTHING`
 
 // InsertTransactions batch-inserts flattened transfer rows.
 // Empty slices are a no-op so blocks with no matched rows still succeed.
+//
+// Rows are keyed by deterministic ref_id; ON CONFLICT DO NOTHING makes
+// reprocessing safe. There is no cleanup path for orphaned rows after a reorg
+// because the indexer only writes finalized blocks (see InsertBlock).
 func InsertTransactions(ctx context.Context, tx pgx.Tx, rows []ethmodel.Transaction) error {
 	if len(rows) == 0 {
 		return nil

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Persist enriched blocks and flattened transfer rows to Postgres
+  (`handler.Postgres`, `store.InsertBlock` / `InsertTransactions`).
+- Migration `0004`: `UNIQUE (chain_id, block_number)` on `evm_client.blocks`.
+- Fail-fast at startup when schema version is below 4 (requires
+  `indexer migrate up` before run).
 - Standard Go project layout (`cmd/indexer`, `internal/banner`, `docs/`).
 - Build tooling: `Makefile`, `.golangci.yml`, `.editorconfig`, `.gitignore`.
 - GitHub Actions CI: vet, lint, test, build.
@@ -19,3 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`LatestBlockNumber`, `BlockByNumber`) with chain-id verification on dial.
 - `cmd/indexer` now loads config, dials the configured chain, and polls the
   tip on the chain's expected block interval.
+
+### Fixed
+
+- Pin golang-migrate bookkeeping to the `public` schema so parallel
+  `MigrateUp` callers (e.g. CI package tests) do not re-seed the registry.

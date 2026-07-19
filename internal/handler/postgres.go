@@ -30,6 +30,7 @@ func (p *Postgres) HandleBlock(ctx context.Context, block *ethmodel.EnrichedBloc
 	}
 	defer tx.Rollback(ctx)
 
+	block.Block.ProcessingStatus = ethmodel.BlockProcessingProcessed
 	if err := store.InsertBlock(ctx, tx, block.Block); err != nil {
 		return err
 	}

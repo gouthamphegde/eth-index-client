@@ -117,7 +117,7 @@ func TestPostgresHandleBlock(t *testing.T) {
 		t.Fatalf("transactions count = %d, want 2", txCount)
 	}
 
-	var fromAddr, tokenAddr, amount string
+	var fromAddr, tokenAddr, amount, status string
 	if err := pool.QueryRow(ctx,
 		`SELECT from_address, token, amount::text FROM evm_client.transactions WHERE ref_id = $1`,
 		nativeRef,
@@ -132,6 +132,15 @@ func TestPostgresHandleBlock(t *testing.T) {
 	}
 	if amount != "1000000000000000000" {
 		t.Fatalf("amount = %q, want 1000000000000000000", amount)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT block_processing_status FROM evm_client.blocks WHERE chain_id = $1 AND block_number = $2`,
+		chainID, blockNumber,
+	).Scan(&status); err != nil {
+		t.Fatalf("scan status: %v", err)
+	}
+	if status != ethmodel.BlockProcessingProcessed {
+		t.Fatalf("status = %q, want %q", status, ethmodel.BlockProcessingProcessed)
 	}
 
 	if err := h.HandleBlock(ctx, enriched); err != nil {

@@ -19,10 +19,10 @@ const (
 	TransferERC1155 TransferKind = "erc1155"
 )
 
-// Placeholder defaults until block finality / processing status are wired up.
 const (
-	BlockStateFinalized    = "finalized"
-	BlockProcessingPending = "pending"
+	BlockStateFinalized      = "finalized"
+	BlockProcessingPending   = "pending"
+	BlockProcessingProcessed = "processed"
 )
 
 // Block holds the metadata for one indexed block.
