@@ -207,3 +207,53 @@ func TestClient_BlockByNumber(t *testing.T) {
 		t.Errorf("BlockByNumber hash = %s, want %s", got.Hash(), block.Hash())
 	}
 }
+
+func TestClient_BlockReceipts(t *testing.T) {
+	t.Parallel()
+
+	node := newFakeNode(t)
+	node.handle("eth_chainId", "0x1")
+	node.handle("eth_getBlockReceipts", []any{})
+	srv := node.server()
+	defer srv.Close()
+
+	client, err := New(context.Background(), testChain(srv.URL))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer client.Close()
+
+	receipts, err := client.BlockReceipts(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("BlockReceipts: %v", err)
+	}
+	if len(receipts) != 0 {
+		t.Errorf("BlockReceipts count = %d, want 0", len(receipts))
+	}
+}
+
+func TestClient_TraceBlock(t *testing.T) {
+	t.Parallel()
+
+	node := newFakeNode(t)
+	node.handle("eth_chainId", "0x1")
+	node.handle("debug_traceBlockByNumber", []json.RawMessage{
+		json.RawMessage(`{"result":{"type":"CALL"}}`),
+	})
+	srv := node.server()
+	defer srv.Close()
+
+	client, err := New(context.Background(), testChain(srv.URL))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer client.Close()
+
+	traces, err := client.TraceBlock(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("TraceBlock: %v", err)
+	}
+	if len(traces) != 1 {
+		t.Errorf("TraceBlock count = %d, want 1", len(traces))
+	}
+}

@@ -129,6 +129,27 @@ func TestChains(t *testing.T) {
 	}
 }
 
+func TestLoadProcessingOptions(t *testing.T) {
+	t.Setenv("ETH_INDEX_RPC_URL_ETHEREUM", "https://rpc.example/eth")
+	t.Setenv(traceEnabledEnv, "true")
+	t.Setenv(cursorPathEnv, "/tmp/indexer-cursor.json")
+	t.Setenv(startBlockEnv, "123")
+
+	got, err := Load("ethereum")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !got.TraceEnabled {
+		t.Error("TraceEnabled = false, want true")
+	}
+	if got.CursorPath != "/tmp/indexer-cursor.json" {
+		t.Errorf("CursorPath = %q, want /tmp/indexer-cursor.json", got.CursorPath)
+	}
+	if got.StartBlock == nil || *got.StartBlock != 123 {
+		t.Errorf("StartBlock = %v, want 123", got.StartBlock)
+	}
+}
+
 func TestDatabaseURL(t *testing.T) {
 	t.Run("present", func(t *testing.T) {
 		t.Setenv(DatabaseURLEnv, " postgres://example ")
