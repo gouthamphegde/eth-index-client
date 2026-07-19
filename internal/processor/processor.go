@@ -73,7 +73,13 @@ func (p *Processor) Process(ctx context.Context, n uint64) (*ethmodel.EnrichedBl
 }
 
 func (p *Processor) flatten(tx *types.Transaction, receipt *types.Receipt, blockHash common.Hash, blockHeight uint64) ([]ethmodel.Transaction, error) {
-	from, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
+	// Prefer the processor's known chain ID: some txs report chainID 0/nil and
+	// LatestSignerForChainID panics on a non-nil zero value.
+	chainID := tx.ChainId()
+	if chainID == nil || chainID.Sign() <= 0 {
+		chainID = new(big.Int).SetUint64(p.chainID)
+	}
+	from, err := types.Sender(types.LatestSignerForChainID(chainID), tx)
 	if err != nil {
 		return nil, fmt.Errorf("recover sender: %w", err)
 	}
