@@ -67,7 +67,6 @@ func run() error {
 	fmt.Printf("  ➜  Loaded config: chain=%s chain_id=%d finality_depth=%d block_time=%s\n",
 		cfg.Name, cfg.ChainID, cfg.FinalityDepth, cfg.BlockTime)
 
-	fmt.Printf("  ➜  Dialing %s...\n", cfg.RPCURL)
 	client, err := ethrpc.New(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("dial %s: %w", cfg.Name, err)
