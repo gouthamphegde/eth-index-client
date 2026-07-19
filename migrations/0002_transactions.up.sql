@@ -1,5 +1,5 @@
 CREATE TABLE IF NOT EXISTS evm_client.transactions (
-    ref_id UUID NOT NULL,
+    ref_id UUID PRIMARY KEY,
     tx_hash TEXT NOT NULL,
     from_address TEXT NOT NULL,
     to_address TEXT,

@@ -15,6 +15,8 @@ import (
 	ethmodel "github.com/gouthamphegde/eth-index-client/internal/eth"
 )
 
+var refNamespace = uuid.NewSHA1(uuid.NameSpaceURL, []byte("github.com/gouthamphegde/eth-index-client/evm_client.transactions"))
+
 type blockFetcher interface {
 	BlockByNumber(context.Context, uint64) (*types.Block, error)
 	BlockReceipts(context.Context, uint64) ([]*types.Receipt, error)
@@ -61,50 +63,80 @@ func (p *Processor) Process(ctx context.Context, n uint64) (*ethmodel.EnrichedBl
 		Transactions: make([]ethmodel.Transaction, 0, len(txs)),
 	}
 	for i, tx := range txs {
-		from, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
+		rows, err := p.flatten(tx, receipts[i], blockHash, blockHeight)
 		if err != nil {
-			return nil, fmt.Errorf("process block %d transaction %s: recover sender: %w", n, tx.Hash(), err)
+			return nil, fmt.Errorf("process block %d transaction %s: %w", n, tx.Hash(), err)
 		}
-		receipt := receipts[i]
-		txFee := fee(tx, receipt)
-		to := tx.To()
-		if to == nil && receipt.ContractAddress != (common.Address{}) {
-			created := receipt.ContractAddress
-			to = &created
-		}
-		amount := big.NewInt(0)
-		if receipt.Status == types.ReceiptStatusSuccessful && tx.Value().Sign() > 0 {
-			amount = new(big.Int).Set(tx.Value())
-		}
-		enriched.Transactions = append(enriched.Transactions, ethmodel.Transaction{
-			RefID:       uuid.New(),
-			TxHash:      tx.Hash(),
-			From:        from,
-			To:          to,
-			Amount:      amount,
-			Fee:         txFee,
-			Token:       common.Address{},
+		enriched.Transactions = append(enriched.Transactions, rows...)
+	}
+	return enriched, nil
+}
+
+func (p *Processor) flatten(tx *types.Transaction, receipt *types.Receipt, blockHash common.Hash, blockHeight uint64) ([]ethmodel.Transaction, error) {
+	// Prefer the processor's known chain ID: some txs report chainID 0/nil and
+	// LatestSignerForChainID panics on a non-nil zero value.
+	chainID := tx.ChainId()
+	if chainID == nil || chainID.Sign() <= 0 {
+		chainID = new(big.Int).SetUint64(p.chainID)
+	}
+	from, err := types.Sender(types.LatestSignerForChainID(chainID), tx)
+	if err != nil {
+		return nil, fmt.Errorf("recover sender: %w", err)
+	}
+	txHash := tx.Hash()
+	txFee := fee(tx, receipt)
+
+	to := tx.To()
+	if to == nil && receipt.ContractAddress != (common.Address{}) {
+		created := receipt.ContractAddress
+		to = &created
+	}
+	amount := big.NewInt(0)
+	if receipt.Status == types.ReceiptStatusSuccessful && tx.Value().Sign() > 0 {
+		amount = new(big.Int).Set(tx.Value())
+	}
+
+	transfers := decode.Transfers(receipt)
+	rows := make([]ethmodel.Transaction, 0, 1+len(transfers))
+	rows = append(rows, ethmodel.Transaction{
+		RefID:       refID(p.chainID, txHash, -1, 0),
+		TxHash:      txHash,
+		From:        from,
+		To:          to,
+		Amount:      amount,
+		Fee:         new(big.Int).Set(txFee),
+		Token:       common.Address{},
+		BlockHash:   blockHash,
+		BlockHeight: blockHeight,
+		ChainID:     p.chainID,
+	})
+
+	ordinals := map[int64]int{}
+	for _, transfer := range transfers {
+		ord := ordinals[transfer.LogIndex]
+		ordinals[transfer.LogIndex]++
+		toAddr := transfer.To
+		rows = append(rows, ethmodel.Transaction{
+			RefID:       refID(p.chainID, txHash, transfer.LogIndex, ord),
+			TxHash:      txHash,
+			From:        transfer.From,
+			To:          &toAddr,
+			Amount:      transfer.Amount,
+			Fee:         new(big.Int).Set(txFee),
+			Token:       transfer.Token,
 			BlockHash:   blockHash,
 			BlockHeight: blockHeight,
 			ChainID:     p.chainID,
 		})
-		for _, transfer := range decode.Transfers(receipt) {
-			toAddr := transfer.To
-			enriched.Transactions = append(enriched.Transactions, ethmodel.Transaction{
-				RefID:       uuid.New(),
-				TxHash:      tx.Hash(),
-				From:        transfer.From,
-				To:          &toAddr,
-				Amount:      transfer.Amount,
-				Fee:         new(big.Int).Set(txFee),
-				Token:       transfer.Token,
-				BlockHash:   blockHash,
-				BlockHeight: blockHeight,
-				ChainID:     p.chainID,
-			})
-		}
 	}
-	return enriched, nil
+	return rows, nil
+}
+
+// refID is a deterministic UUIDv5 for one flattened row.
+// logIndex = -1 marks the primary/native row (no originating log).
+func refID(chainID uint64, txHash common.Hash, logIndex int64, ordinal int) uuid.UUID {
+	name := fmt.Sprintf("%d:%s:%d:%d", chainID, txHash.Hex(), logIndex, ordinal)
+	return uuid.NewSHA1(refNamespace, []byte(name))
 }
 
 func fee(tx *types.Transaction, receipt *types.Receipt) *big.Int {

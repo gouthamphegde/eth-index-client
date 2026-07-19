@@ -159,4 +159,199 @@ func TestProcessorFlattensERC20TransferIntoTransaction(t *testing.T) {
 	if tokenRow.RefID == primary.RefID {
 		t.Fatal("token RefID must differ from primary RefID")
 	}
+	wantPrimaryID := refID(1, tx.Hash(), -1, 0)
+	wantTokenID := refID(1, tx.Hash(), 0, 0)
+	if primary.RefID != wantPrimaryID {
+		t.Fatalf("primary RefID = %s, want %s", primary.RefID, wantPrimaryID)
+	}
+	if tokenRow.RefID != wantTokenID {
+		t.Fatalf("token RefID = %s, want %s", tokenRow.RefID, wantTokenID)
+	}
+}
+
+func TestProcessorRefIDDeterministic(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	token := common.HexToAddress("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
+	tokenFrom := common.HexToAddress("0x1000000000000000000000000000000000000001")
+	tokenTo := common.HexToAddress("0x2000000000000000000000000000000000000002")
+	contract := common.HexToAddress("0x3000000000000000000000000000000000000003")
+
+	unsigned := types.NewTx(&types.LegacyTx{
+		Nonce: 1, To: &contract, Value: big.NewInt(0), Gas: 65_000, GasPrice: big.NewInt(2),
+	})
+	tx, err := types.SignTx(unsigned, types.LatestSignerForChainID(big.NewInt(1)), key)
+	if err != nil {
+		t.Fatalf("SignTx: %v", err)
+	}
+	transferTopic := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+	receipt := &types.Receipt{
+		Type: tx.Type(), Status: types.ReceiptStatusSuccessful,
+		CumulativeGasUsed: 65_000, GasUsed: 65_000, TxHash: tx.Hash(),
+		EffectiveGasPrice: big.NewInt(2),
+		Logs: []*types.Log{{
+			Address: token, TxHash: tx.Hash(), Index: 0,
+			Topics: []common.Hash{
+				transferTopic,
+				common.BytesToHash(tokenFrom.Bytes()),
+				common.BytesToHash(tokenTo.Bytes()),
+			},
+			Data: common.LeftPadBytes(big.NewInt(1_500_000).Bytes(), 32),
+		}},
+	}
+	header := &types.Header{Number: big.NewInt(200), Time: 1_700_000_100, GasLimit: 30_000_000}
+	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
+	fetcher := fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}
+
+	first, err := New(fetcher, 1).Process(context.Background(), 200)
+	if err != nil {
+		t.Fatalf("Process first: %v", err)
+	}
+	second, err := New(fetcher, 1).Process(context.Background(), 200)
+	if err != nil {
+		t.Fatalf("Process second: %v", err)
+	}
+	if len(first.Transactions) != len(second.Transactions) {
+		t.Fatalf("row counts differ: %d vs %d", len(first.Transactions), len(second.Transactions))
+	}
+	for i := range first.Transactions {
+		if first.Transactions[i].RefID != second.Transactions[i].RefID {
+			t.Fatalf("row %d RefID changed across runs: %s vs %s", i, first.Transactions[i].RefID, second.Transactions[i].RefID)
+		}
+	}
+}
+
+func TestProcessorDistinctRefIDsForMultipleERC20Logs(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	token := common.HexToAddress("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
+	fromA := common.HexToAddress("0x1000000000000000000000000000000000000001")
+	toA := common.HexToAddress("0x2000000000000000000000000000000000000002")
+	fromB := common.HexToAddress("0x3000000000000000000000000000000000000003")
+	toB := common.HexToAddress("0x4000000000000000000000000000000000000004")
+	contract := common.HexToAddress("0x5000000000000000000000000000000000000005")
+
+	unsigned := types.NewTx(&types.LegacyTx{
+		Nonce: 1, To: &contract, Value: big.NewInt(0), Gas: 100_000, GasPrice: big.NewInt(2),
+	})
+	tx, err := types.SignTx(unsigned, types.LatestSignerForChainID(big.NewInt(1)), key)
+	if err != nil {
+		t.Fatalf("SignTx: %v", err)
+	}
+	transferTopic := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+	receipt := &types.Receipt{
+		Type: tx.Type(), Status: types.ReceiptStatusSuccessful,
+		CumulativeGasUsed: 100_000, GasUsed: 100_000, TxHash: tx.Hash(),
+		EffectiveGasPrice: big.NewInt(2),
+		Logs: []*types.Log{
+			{
+				Address: token, TxHash: tx.Hash(), Index: 3,
+				Topics: []common.Hash{transferTopic, common.BytesToHash(fromA.Bytes()), common.BytesToHash(toA.Bytes())},
+				Data:   common.LeftPadBytes(big.NewInt(100).Bytes(), 32),
+			},
+			{
+				Address: token, TxHash: tx.Hash(), Index: 7,
+				Topics: []common.Hash{transferTopic, common.BytesToHash(fromB.Bytes()), common.BytesToHash(toB.Bytes())},
+				Data:   common.LeftPadBytes(big.NewInt(200).Bytes(), 32),
+			},
+		},
+	}
+	header := &types.Header{Number: big.NewInt(300), Time: 1_700_000_200, GasLimit: 30_000_000}
+	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
+
+	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1).Process(context.Background(), 300)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(got.Transactions) != 3 {
+		t.Fatalf("Transactions count = %d, want 3 (primary + 2 erc20)", len(got.Transactions))
+	}
+
+	primary, first, second := got.Transactions[0], got.Transactions[1], got.Transactions[2]
+	wantPrimary := refID(1, tx.Hash(), -1, 0)
+	wantFirst := refID(1, tx.Hash(), 3, 0)
+	wantSecond := refID(1, tx.Hash(), 7, 0)
+	if primary.RefID != wantPrimary || first.RefID != wantFirst || second.RefID != wantSecond {
+		t.Fatalf("RefIDs = %s/%s/%s, want %s/%s/%s",
+			primary.RefID, first.RefID, second.RefID, wantPrimary, wantFirst, wantSecond)
+	}
+	if first.RefID == second.RefID {
+		t.Fatal("token rows with distinct LogIndex must have distinct RefIDs")
+	}
+}
+
+func TestProcessorTransferBatchDistinctOrdinals(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	token := common.HexToAddress("0x3000000000000000000000000000000000000003")
+	from := common.HexToAddress("0x1000000000000000000000000000000000000001")
+	to := common.HexToAddress("0x2000000000000000000000000000000000000002")
+	contract := common.HexToAddress("0x4000000000000000000000000000000000000004")
+
+	unsigned := types.NewTx(&types.LegacyTx{
+		Nonce: 1, To: &contract, Value: big.NewInt(0), Gas: 120_000, GasPrice: big.NewInt(1),
+	})
+	tx, err := types.SignTx(unsigned, types.LatestSignerForChainID(big.NewInt(1)), key)
+	if err != nil {
+		t.Fatalf("SignTx: %v", err)
+	}
+	transferBatchTopic := crypto.Keccak256Hash([]byte("TransferBatch(address,address,address,uint256[],uint256[])"))
+	receipt := &types.Receipt{
+		Type: tx.Type(), Status: types.ReceiptStatusSuccessful,
+		CumulativeGasUsed: 120_000, GasUsed: 120_000, TxHash: tx.Hash(),
+		EffectiveGasPrice: big.NewInt(1),
+		Logs: []*types.Log{{
+			Address: token, TxHash: tx.Hash(), Index: 9,
+			Topics: []common.Hash{
+				transferBatchTopic,
+				{},
+				common.BytesToHash(from.Bytes()),
+				common.BytesToHash(to.Bytes()),
+			},
+			Data: transferBatchData([]uint64{10, 11}, []uint64{2, 4}),
+		}},
+	}
+	header := &types.Header{Number: big.NewInt(400), Time: 1_700_000_300, GasLimit: 30_000_000}
+	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
+
+	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1).Process(context.Background(), 400)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(got.Transactions) != 3 {
+		t.Fatalf("Transactions count = %d, want 3 (primary + 2 batch transfers)", len(got.Transactions))
+	}
+
+	first, second := got.Transactions[1], got.Transactions[2]
+	wantFirst := refID(1, tx.Hash(), 9, 0)
+	wantSecond := refID(1, tx.Hash(), 9, 1)
+	if first.RefID != wantFirst || second.RefID != wantSecond {
+		t.Fatalf("batch RefIDs = %s/%s, want %s/%s", first.RefID, second.RefID, wantFirst, wantSecond)
+	}
+	if first.RefID == second.RefID {
+		t.Fatal("TransferBatch rows sharing LogIndex must differ by ordinal")
+	}
+}
+
+func transferBatchData(ids, amounts []uint64) []byte {
+	word := func(value uint64) []byte {
+		return common.LeftPadBytes(new(big.Int).SetUint64(value).Bytes(), 32)
+	}
+	secondOffset := uint64(64 + 32 + len(ids)*32)
+	data := append(word(64), word(secondOffset)...)
+	data = append(data, word(uint64(len(ids)))...)
+	for _, id := range ids {
+		data = append(data, word(id)...)
+	}
+	data = append(data, word(uint64(len(amounts)))...)
+	for _, amount := range amounts {
+		data = append(data, word(amount)...)
+	}
+	return data
 }
