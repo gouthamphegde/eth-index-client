@@ -26,11 +26,18 @@ type blockFetcher interface {
 type Processor struct {
 	fetcher blockFetcher
 	chainID uint64
+	tokens  map[common.Address]struct{}
 }
 
 // New creates a Processor for the given chain.
-func New(fetcher blockFetcher, chainID uint64) *Processor {
-	return &Processor{fetcher: fetcher, chainID: chainID}
+// tokens lists contract addresses whose Transfer logs are flattened into transactions;
+// native ETH transfers are always included. An empty list means only native rows.
+func New(fetcher blockFetcher, chainID uint64, tokens []common.Address) *Processor {
+	set := make(map[common.Address]struct{}, len(tokens))
+	for _, addr := range tokens {
+		set[addr] = struct{}{}
+	}
+	return &Processor{fetcher: fetcher, chainID: chainID, tokens: set}
 }
 
 // Process fetches block n and returns its normalized representation.
@@ -113,6 +120,9 @@ func (p *Processor) flatten(tx *types.Transaction, receipt *types.Receipt, block
 
 	ordinals := map[int64]int{}
 	for _, transfer := range transfers {
+		if _, ok := p.tokens[transfer.Token]; !ok {
+			continue
+		}
 		ord := ordinals[transfer.LogIndex]
 		ordinals[transfer.LogIndex]++
 		toAddr := transfer.To
