@@ -10,12 +10,16 @@ package ethrpc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
+
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
+
 	"github.com/gouthamphegde/eth-index-client/internal/config"
-	"math/big"
 )
 
 // ErrChainIDMismatch is returned when the remote node reports a chain id
@@ -27,7 +31,8 @@ var ErrChainIDMismatch = errors.New("chain id mismatch")
 // It is safe for concurrent use by multiple goroutines (the underlying
 // ethclient is itself safe).
 type Client struct {
-	ec *ethclient.Client
+	ec  *ethclient.Client
+	rpc *rpc.Client
 }
 
 // New dials the JSON-RPC endpoint in cfg and verifies that the remote node
@@ -37,10 +42,11 @@ func New(ctx context.Context, cfg config.Chain) (*Client, error) {
 		return nil, fmt.Errorf("ethrpc: %s: %w", cfg.Name, config.ErrMissingRPCURL)
 	}
 
-	ec, err := ethclient.DialContext(ctx, cfg.RPCURL)
+	raw, err := rpc.DialContext(ctx, cfg.RPCURL)
 	if err != nil {
 		return nil, fmt.Errorf("ethrpc: dial %s: %w", cfg.Name, err)
 	}
+	ec := ethclient.NewClient(raw)
 
 	remote, err := ec.ChainID(ctx)
 	if err != nil {
@@ -52,7 +58,7 @@ func New(ctx context.Context, cfg config.Chain) (*Client, error) {
 		return nil, fmt.Errorf("ethrpc: %s: %w: want %d, got %s", cfg.Name, ErrChainIDMismatch, cfg.ChainID, remote)
 	}
 
-	return &Client{ec: ec}, nil
+	return &Client{ec: ec, rpc: raw}, nil
 }
 
 // Close releases the underlying RPC connection.
@@ -74,4 +80,23 @@ func (c *Client) BlockByNumber(ctx context.Context, n uint64) (*types.Block, err
 		return nil, fmt.Errorf("ethrpc: block %d: %w", n, err)
 	}
 	return b, nil
+}
+
+// BlockReceipts fetches all transaction receipts for block n.
+func (c *Client) BlockReceipts(ctx context.Context, n uint64) ([]*types.Receipt, error) {
+	receipts, err := c.ec.BlockReceipts(ctx, rpc.BlockNumberOrHashWithNumber(rpc.BlockNumber(n)))
+	if err != nil {
+		return nil, fmt.Errorf("ethrpc: receipts for block %d: %w", n, err)
+	}
+	return receipts, nil
+}
+
+// TraceBlock fetches callTracer output for every transaction in block n.
+func (c *Client) TraceBlock(ctx context.Context, n uint64) ([]json.RawMessage, error) {
+	var traces []json.RawMessage
+	options := map[string]string{"tracer": "callTracer"}
+	if err := c.rpc.CallContext(ctx, &traces, "debug_traceBlockByNumber", rpc.BlockNumber(n), options); err != nil {
+		return nil, fmt.Errorf("ethrpc: trace block %d: %w", n, err)
+	}
+	return traces, nil
 }

@@ -16,6 +16,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,6 +42,10 @@ type Chain struct {
 	// BlockTime is the expected interval between blocks. Used as a hint
 	// for poll cadence; not a strict guarantee from the chain.
 	BlockTime time.Duration
+
+	TraceEnabled bool
+	CursorPath   string
+	StartBlock   *uint64
 }
 
 // Sentinel errors returned by this package. Callers should use errors.Is.
@@ -56,6 +61,12 @@ const rpcURLEnvPrefix = "ETH_INDEX_RPC_URL_"
 
 // DatabaseURLEnv is the env var that supplies the Postgres DSN.
 const DatabaseURLEnv = "DATABASE_URL"
+
+const (
+	traceEnabledEnv = "ETH_INDEX_TRACE_ENABLED"
+	cursorPathEnv   = "ETH_INDEX_CURSOR_PATH"
+	startBlockEnv   = "ETH_INDEX_START_BLOCK"
+)
 
 // registry holds the built-in defaults for known chains. RPCURL is left
 // empty: callers must use Load (or set Chain.RPCURL themselves) to dial.
@@ -94,6 +105,23 @@ func Load(name string) (Chain, error) {
 	c.RPCURL = strings.TrimSpace(os.Getenv(envKey))
 	if c.RPCURL == "" {
 		return Chain{}, fmt.Errorf("config: %s: %w (set %s)", c.Name, ErrMissingRPCURL, envKey)
+	}
+	c.CursorPath = strings.TrimSpace(os.Getenv(cursorPathEnv))
+	if c.CursorPath == "" {
+		c.CursorPath = ".eth-index/cursor-" + c.Name + ".json"
+	}
+	if raw := strings.TrimSpace(os.Getenv(traceEnabledEnv)); raw != "" {
+		c.TraceEnabled, err = strconv.ParseBool(raw)
+		if err != nil {
+			return Chain{}, fmt.Errorf("config: parse %s: %w", traceEnabledEnv, err)
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv(startBlockEnv)); raw != "" {
+		start, parseErr := strconv.ParseUint(raw, 10, 64)
+		if parseErr != nil {
+			return Chain{}, fmt.Errorf("config: parse %s: %w", startBlockEnv, parseErr)
+		}
+		c.StartBlock = &start
 	}
 	return c, nil
 }
