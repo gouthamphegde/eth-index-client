@@ -235,7 +235,11 @@ func TestTickStartsFreshWhenDBOutOfSync(t *testing.T) {
 		`"msg":"db out of sync; starting fresh"`,
 		`"last_indexed":50`,
 		`"tip":200`,
+		`"lag":150`,
 		`"max_lag":100`,
+		`"start_block":195`,
+		`"skipped_from":51`,
+		`"skipped_to":194`,
 	} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("logs = %q, want substring %q", logs.String(), want)

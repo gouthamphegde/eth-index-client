@@ -347,30 +347,41 @@ func (i *Indexer) initialize(ctx context.Context, tip, target uint64) error {
 		i.bootstrap = nil
 	default:
 		// Intentional: when lag exceeds MaxLag (or DB is empty), abandon catch-up
-		// and jump to StartBlock or tip-FinalityDepth (safeHead). Confirmations
-		// only controls steady-state tip-following; the fresh-start height keeps
-		// a confirmation buffer so the first blocks are not tip-only with no
-		// ancestors. Blocks between last and next are skipped.
-		i.options.Logger.WarnContext(ctx, "db out of sync; starting fresh",
+		// and jump to StartBlock or tip-FinalityDepth (safeHead) — same height a
+		// first-time empty DB would use. Confirmations only controls steady-state
+		// tip-following. Blocks between last and next are skipped.
+		var start uint64
+		if i.options.StartBlock != nil {
+			start = *i.options.StartBlock
+		} else if tip < i.options.FinalityDepth {
+			start = target
+		} else {
+			start = tip - i.options.FinalityDepth
+		}
+		var lag uint64
+		if exists && tip >= last {
+			lag = tip - last
+		}
+		attrs := []any{
 			"exists", exists,
 			"last_indexed", last,
 			"tip", tip,
+			"lag", lag,
 			"max_lag", i.options.MaxLag,
+			"start_block", start,
 			"error", ErrDBOutOfSync,
-		)
-		if i.options.StartBlock != nil {
-			i.next = *i.options.StartBlock
-		} else if tip < i.options.FinalityDepth {
-			i.next = target
-		} else {
-			i.next = tip - i.options.FinalityDepth
 		}
-		start := i.next
+		if exists && last+1 < start {
+			attrs = append(attrs, "skipped_from", last+1, "skipped_to", start-1)
+		}
+		i.options.Logger.WarnContext(ctx, "db out of sync; starting fresh", attrs...)
+		i.next = start
 		i.bootstrap = &start
 	}
 	i.options.Logger.InfoContext(ctx, "indexer ready",
 		"next_block", i.next,
 		"target", target,
+		"tip", tip,
 	)
 	i.ready.Store(true)
 	return nil
