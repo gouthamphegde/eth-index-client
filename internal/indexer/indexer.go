@@ -1,4 +1,5 @@
-// Package indexer drives sequential finalized-block processing.
+// Package indexer drives sequential tip-following block processing with reorg
+// handling.
 package indexer
 
 import (
@@ -10,36 +11,55 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+
 	ethmodel "github.com/gouthamphegde/eth-index-client/internal/eth"
 )
 
 // ErrDBOutOfSync indicates the DB max indexed block is missing or too far
-// behind the chain tip; the indexer starts fresh from safeHead/StartBlock.
+// behind the chain tip; the indexer starts fresh from target/StartBlock.
 var ErrDBOutOfSync = errors.New("indexer: db out of sync")
+
+// ErrDeepReorg indicates a reorg that reaches deeper than FinalityDepth, past
+// the point the indexer treats as final. It is not auto-healed.
+var ErrDeepReorg = errors.New("indexer: reorg deeper than finality depth")
 
 const defaultMaxLag uint64 = 100
 
-type headReader interface {
+type chainReader interface {
 	LatestBlockNumber(context.Context) (uint64, error)
+	HeaderByNumber(context.Context, uint64) (*types.Header, error)
 }
 
 type blockProcessor interface {
 	Process(context.Context, uint64) (*ethmodel.EnrichedBlock, error)
 }
 
-// Handler consumes a fully enriched block.
+// Handler consumes a fully enriched block and reorg notifications.
 type Handler interface {
 	HandleBlock(context.Context, *ethmodel.EnrichedBlock) error
+	HandleReorg(context.Context, *ethmodel.ReorgEvent) error
 }
 
 type progressReader interface {
 	LastIndexedBlock(context.Context) (uint64, bool, error)
 }
 
-// Options controls polling and catch-up behavior.
+// chainStore reads canonical hashes we have stored and finalizes aged blocks.
+type chainStore interface {
+	BlockHashAt(context.Context, uint64) (common.Hash, bool, error)
+	MarkFinalized(context.Context, uint64) ([]uint64, error)
+}
+
+// Options controls polling, tip-following, and finalization behavior.
 type Options struct {
-	Interval         time.Duration
-	FinalityDepth    uint64
+	Interval time.Duration
+	// FinalityDepth marks blocks final once the tip is this many blocks ahead,
+	// and bounds how far a reorg may rewind.
+	FinalityDepth uint64
+	// Confirmations is how far behind the tip to index. Zero = live tip.
+	Confirmations    uint64
 	MaxBlocksPerTick uint64
 	// MaxLag is the maximum allowed tip-last gap before starting fresh.
 	// Zero defaults to 100.
@@ -48,20 +68,21 @@ type Options struct {
 	Logger     *slog.Logger
 }
 
-// Indexer polls the chain and processes safe blocks in order.
+// Indexer polls the chain, follows the tip, and reconciles reorgs.
 type Indexer struct {
-	head      headReader
+	head      chainReader
 	processor blockProcessor
 	handler   Handler
 	progress  progressReader
+	state     chainStore
 	options   Options
 	next      uint64
 	ready     atomic.Bool
 	lastTick  atomic.Int64
 }
 
-// New constructs a sequential block indexer.
-func New(head headReader, processor blockProcessor, handler Handler, progress progressReader, options Options) (*Indexer, error) {
+// New constructs a tip-following block indexer.
+func New(head chainReader, processor blockProcessor, handler Handler, progress progressReader, state chainStore, options Options) (*Indexer, error) {
 	if options.Interval <= 0 {
 		return nil, fmt.Errorf("indexer: poll interval must be positive")
 	}
@@ -74,7 +95,7 @@ func New(head headReader, processor blockProcessor, handler Handler, progress pr
 	if options.Logger == nil {
 		options.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Indexer{head: head, processor: processor, handler: handler, progress: progress, options: options}, nil
+	return &Indexer{head: head, processor: processor, handler: handler, progress: progress, state: state, options: options}, nil
 }
 
 // Ready reports whether initialize has completed.
@@ -114,34 +135,63 @@ func (i *Indexer) tick(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("get latest block: %w", err)
 	}
-	if tip < i.options.FinalityDepth {
-		// Still counts as a successful poll so /readyz stays green on shallow chains.
+	if tip < i.options.Confirmations {
+		// Not enough blocks yet to index behind the confirmation offset.
+		// Still a successful poll so /readyz stays green.
 		i.lastTick.Store(time.Now().UnixNano())
 		return nil
 	}
-	safeHead := tip - i.options.FinalityDepth
+	target := tip - i.options.Confirmations
 	if !i.ready.Load() {
-		if err := i.initialize(ctx, tip, safeHead); err != nil {
+		if err := i.initialize(ctx, tip, target); err != nil {
 			return err
 		}
 	}
 
-	var processed uint64
-	var batchStarted time.Time
-	var first uint64
-	for i.next <= safeHead && processed < i.options.MaxBlocksPerTick {
-		if processed == 0 {
+	if err := i.processRange(ctx, tip, target); err != nil {
+		return err
+	}
+	if err := i.finalize(ctx, tip); err != nil {
+		return err
+	}
+	i.lastTick.Store(time.Now().UnixNano())
+	return nil
+}
+
+// processRange advances next up to target, handling reorgs in place. A reorg
+// rewinds next to the block after the common ancestor and the loop reprocesses
+// the canonical chain forward.
+func (i *Indexer) processRange(ctx context.Context, tip, target uint64) error {
+	var (
+		processed    uint64
+		batchStarted time.Time
+		first        uint64
+		logged       bool
+	)
+	// Bound iterations so a flapping node cannot spin a tick forever: at most
+	// MaxBlocksPerTick commits plus one rewind per finality-depth block.
+	budget := i.options.MaxBlocksPerTick + i.options.FinalityDepth + 1
+	for iter := uint64(0); i.next <= target && processed < i.options.MaxBlocksPerTick && iter < budget; iter++ {
+		if !logged {
 			first = i.next
 			batchStarted = time.Now()
 			i.options.Logger.InfoContext(ctx, "processing blocks",
 				"from_block", first,
-				"safe_head", safeHead,
+				"target", target,
 				"tip", tip,
 			)
+			logged = true
 		}
 		block, err := i.processor.Process(ctx, i.next)
 		if err != nil {
 			return err
+		}
+		reorged, err := i.reconcile(ctx, block)
+		if err != nil {
+			return err
+		}
+		if reorged {
+			continue
 		}
 		if err := i.handler.HandleBlock(ctx, block); err != nil {
 			return fmt.Errorf("handle block %d: %w", i.next, err)
@@ -152,16 +202,104 @@ func (i *Indexer) tick(ctx context.Context) error {
 	if processed > 0 {
 		i.options.Logger.InfoContext(ctx, "processed blocks",
 			"from_block", first,
-			"to_block", first+processed-1,
+			"to_block", i.next-1,
 			"count", processed,
 			"elapsed_ms", time.Since(batchStarted).Milliseconds(),
 		)
 	}
-	i.lastTick.Store(time.Now().UnixNano())
 	return nil
 }
 
-func (i *Indexer) initialize(ctx context.Context, tip, safeHead uint64) error {
+// reconcile checks that block links to the chain we have stored. When the
+// stored hash at block.Number-1 differs from block's parent hash, it walks back
+// to the common ancestor, emits a reorg, and rewinds next. It returns true when
+// a rewind happened (the caller should reprocess from the new next).
+func (i *Indexer) reconcile(ctx context.Context, block *ethmodel.EnrichedBlock) (bool, error) {
+	n := block.Block.Number
+	if n == 0 {
+		return false, nil
+	}
+	stored, exists, err := i.state.BlockHashAt(ctx, n-1)
+	if err != nil {
+		return false, fmt.Errorf("reorg: read stored hash at %d: %w", n-1, err)
+	}
+	if !exists || stored == block.Block.ParentHash {
+		return false, nil
+	}
+
+	ancestor, err := i.findCommonAncestor(ctx, n-1)
+	if err != nil {
+		return false, err
+	}
+	ev := &ethmodel.ReorgEvent{
+		ChainID:    block.Block.ChainID,
+		ForkHeight: ancestor,
+		OldMax:     n - 1,
+	}
+	i.options.Logger.WarnContext(ctx, "reorg detected",
+		"at_block", n,
+		"fork_height", ancestor,
+		"old_max", n-1,
+	)
+	if err := i.handler.HandleReorg(ctx, ev); err != nil {
+		return false, fmt.Errorf("handle reorg above %d: %w", ancestor, err)
+	}
+	i.next = ancestor + 1
+	return true, nil
+}
+
+// findCommonAncestor walks back from height comparing the canonical hash at
+// each height (from the node) against the hash we stored, returning the highest
+// height where they agree. It fails with ErrDeepReorg if no match is found
+// within FinalityDepth blocks.
+func (i *Indexer) findCommonAncestor(ctx context.Context, from uint64) (uint64, error) {
+	for h := from; ; h-- {
+		if from-h > i.options.FinalityDepth {
+			return 0, fmt.Errorf("%w: no common ancestor within %d blocks of height %d", ErrDeepReorg, i.options.FinalityDepth, from)
+		}
+		stored, exists, err := i.state.BlockHashAt(ctx, h)
+		if err != nil {
+			return 0, fmt.Errorf("reorg: read stored hash at %d: %w", h, err)
+		}
+		if !exists {
+			// Nothing stored at h; the chain below is intact, fork from here.
+			return h, nil
+		}
+		hdr, err := i.head.HeaderByNumber(ctx, h)
+		if err != nil {
+			return 0, fmt.Errorf("reorg: canonical header at %d: %w", h, err)
+		}
+		if hdr.Hash() == stored {
+			return h, nil
+		}
+		if h == 0 {
+			return 0, fmt.Errorf("%w: diverged down to genesis", ErrDeepReorg)
+		}
+	}
+}
+
+// finalize promotes blocks that have aged past FinalityDepth to finalized.
+func (i *Indexer) finalize(ctx context.Context, tip uint64) error {
+	if tip < i.options.FinalityDepth {
+		return nil
+	}
+	finalizedHeight := tip - i.options.FinalityDepth
+	heights, err := i.state.MarkFinalized(ctx, finalizedHeight)
+	if err != nil {
+		return fmt.Errorf("mark finalized <= %d: %w", finalizedHeight, err)
+	}
+	if len(heights) > 0 {
+		i.options.Logger.InfoContext(ctx, "finalized blocks",
+			"finalized_height", finalizedHeight,
+			"count", len(heights),
+			"from_block", heights[0],
+			"to_block", heights[len(heights)-1],
+		)
+	}
+	return nil
+}
+
+func (i *Indexer) initialize(ctx context.Context, tip, target uint64) error {
 	last, exists, err := i.progress.LastIndexedBlock(ctx)
 	if err != nil {
 		return fmt.Errorf("load progress: %w", err)
@@ -171,7 +309,7 @@ func (i *Indexer) initialize(ctx context.Context, tip, safeHead uint64) error {
 		i.next = last + 1
 	default:
 		// Intentional: when lag exceeds MaxLag (or DB is empty), abandon catch-up
-		// and jump to safeHead/StartBlock. Blocks between last and next are skipped.
+		// and jump to target/StartBlock. Blocks between last and next are skipped.
 		i.options.Logger.WarnContext(ctx, "db out of sync; starting fresh",
 			"exists", exists,
 			"last_indexed", last,
@@ -182,12 +320,12 @@ func (i *Indexer) initialize(ctx context.Context, tip, safeHead uint64) error {
 		if i.options.StartBlock != nil {
 			i.next = *i.options.StartBlock
 		} else {
-			i.next = safeHead
+			i.next = target
 		}
 	}
 	i.options.Logger.InfoContext(ctx, "indexer ready",
 		"next_block", i.next,
-		"safe_head", safeHead,
+		"target", target,
 	)
 	i.ready.Store(true)
 	return nil

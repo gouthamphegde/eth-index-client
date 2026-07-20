@@ -64,7 +64,7 @@ func (p *Processor) Process(ctx context.Context, n uint64) (*ethmodel.EnrichedBl
 			Hash:             blockHash,
 			ParentHash:       block.ParentHash(),
 			Time:             time.Unix(int64(block.Time()), 0).UTC(),
-			State:            ethmodel.BlockStateFinalized,
+			State:            ethmodel.BlockStateUnfinalized,
 			ProcessingStatus: ethmodel.BlockProcessingPending,
 		},
 		Transactions: make([]ethmodel.Transaction, 0, len(txs)),

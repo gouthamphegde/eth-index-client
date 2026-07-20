@@ -27,3 +27,14 @@ func (l *Logger) HandleBlock(ctx context.Context, block *ethmodel.EnrichedBlock)
 	)
 	return nil
 }
+
+// HandleReorg logs the orphaned range. It does not persist anything (there is
+// no store), so the snapshot on the event is left untouched.
+func (l *Logger) HandleReorg(ctx context.Context, ev *ethmodel.ReorgEvent) error {
+	l.logger.WarnContext(ctx, "reorg reverted",
+		"chain_id", ev.ChainID,
+		"fork_height", ev.ForkHeight,
+		"old_max", ev.OldMax,
+	)
+	return nil
+}
