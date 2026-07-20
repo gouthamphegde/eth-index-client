@@ -11,18 +11,24 @@ import (
 	ethmodel "github.com/gouthamphegde/eth-index-client/internal/eth"
 )
 
-// InsertBlock writes one block row. Reprocessing is a no-op via ON CONFLICT.
+// InsertBlock writes one block row, upserting on (chain_id, block_number).
 //
-// DO NOTHING (rather than DO UPDATE) is intentional: the indexer only processes
-// blocks past FinalityDepth, so a different hash at the same height is out of
-// scope. Crash reprocessing rewrites the same finalized content.
+// DO UPDATE (rather than DO NOTHING) is required now that the indexer follows
+// the tip: a reorg can replace the block at a height with a different hash, and
+// the row must reflect the canonical chain. Reprocessing the same content is
+// harmless (the row is rewritten with identical values).
 func InsertBlock(ctx context.Context, tx pgx.Tx, b ethmodel.Block) error {
 	const q = `
 INSERT INTO evm_client.blocks (
     chain_id, block_number, block_hash, parent_hash,
     block_time, block_state, block_processing_status
 ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (chain_id, block_number) DO NOTHING`
+ON CONFLICT (chain_id, block_number) DO UPDATE SET
+    block_hash = EXCLUDED.block_hash,
+    parent_hash = EXCLUDED.parent_hash,
+    block_time = EXCLUDED.block_time,
+    block_state = EXCLUDED.block_state,
+    block_processing_status = EXCLUDED.block_processing_status`
 
 	_, err := tx.Exec(ctx, q,
 		b.ChainID,
@@ -43,8 +49,9 @@ ON CONFLICT (chain_id, block_number) DO NOTHING`
 // Empty slices are a no-op so blocks with no matched rows still succeed.
 //
 // Rows are keyed by deterministic ref_id; ON CONFLICT DO NOTHING makes
-// reprocessing safe. There is no cleanup path for orphaned rows after a reorg
-// because the indexer only writes finalized blocks (see InsertBlock).
+// reprocessing safe. Orphaned rows after a reorg are cleaned up by
+// DeleteBlocksAbove, which deletes by block_height (ref_id excludes the block
+// hash, so a height-based delete is the reliable way to purge stale rows).
 func InsertTransactions(ctx context.Context, tx pgx.Tx, rows []ethmodel.Transaction) error {
 	if len(rows) == 0 {
 		return nil

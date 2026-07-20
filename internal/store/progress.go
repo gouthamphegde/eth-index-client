@@ -12,7 +12,7 @@ import (
 //
 // This is gap-blind: holes below MAX are not detected. Resume at MAX+1 assumes
 // the indexed range is contiguous; operators must verify continuity after crashes
-// or after an out-of-sync jump to safeHead.
+// or after an out-of-sync jump to the tip.
 func LastIndexedBlock(ctx context.Context, pool *pgxpool.Pool, chainID uint64) (uint64, bool, error) {
 	const q = `SELECT MAX(block_number) FROM evm_client.blocks WHERE chain_id = $1`
 
