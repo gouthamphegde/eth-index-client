@@ -86,6 +86,17 @@ func (c *Client) BlockByNumber(ctx context.Context, n uint64) (*types.Block, err
 	return b, nil
 }
 
+// HeaderByNumber fetches only the header at height n. It is cheaper than
+// BlockByNumber and is used for the reorg walk-back, where only the block
+// hash at a height is needed to find the common ancestor.
+func (c *Client) HeaderByNumber(ctx context.Context, n uint64) (*types.Header, error) {
+	h, err := c.ec.HeaderByNumber(ctx, new(big.Int).SetUint64(n))
+	if err != nil {
+		return nil, fmt.Errorf("ethrpc: header %d: %w", n, err)
+	}
+	return h, nil
+}
+
 // BlockReceipts fetches all transaction receipts for block n.
 func (c *Client) BlockReceipts(ctx context.Context, n uint64) ([]*types.Receipt, error) {
 	receipts, err := c.ec.BlockReceipts(ctx, rpc.BlockNumberOrHashWithNumber(rpc.BlockNumber(n)))

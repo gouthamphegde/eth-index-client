@@ -20,6 +20,11 @@ const (
 )
 
 const (
+	// BlockStateUnfinalized marks a block that has been indexed at/near the
+	// tip and is still reorg-eligible (above the finality line).
+	BlockStateUnfinalized = "unfinalized"
+	// BlockStateFinalized marks a block older than FinalityDepth confirmations;
+	// it is treated as irreversible.
 	BlockStateFinalized      = "finalized"
 	BlockProcessingPending   = "pending"
 	BlockProcessingProcessed = "processed"
@@ -54,6 +59,21 @@ type Transaction struct {
 type EnrichedBlock struct {
 	Block        Block
 	Transactions []Transaction
+}
+
+// ReorgEvent describes a chain reorganization: the canonical chain diverged
+// from what was indexed above ForkHeight (the common ancestor). It carries a
+// snapshot of the orphaned blocks and transactions captured before they were
+// deleted, so a downstream notifier can diff them against the replayed
+// canonical chain (moved / dropped / newly-included / effect-changed).
+type ReorgEvent struct {
+	ChainID    uint64
+	ForkHeight uint64 // common ancestor; everything above it was orphaned
+	OldMax     uint64 // highest orphaned height before the rewind
+	// OrphanedBlocks and OrphanedTransactions are the "before" snapshot of the
+	// heights (ForkHeight, OldMax], read before deletion.
+	OrphanedBlocks       []Block
+	OrphanedTransactions []Transaction
 }
 
 // Transfer is a normalized native or token value movement.
