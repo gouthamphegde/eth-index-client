@@ -68,6 +68,7 @@ type recordingProcessor struct {
 
 func (p *recordingProcessor) Process(_ context.Context, number uint64) (*ethmodel.EnrichedBlock, error) {
 	p.blocks = append(p.blocks, number)
+	// Zero hash/parent keeps continuity simple when state is seeded with zeros.
 	return &ethmodel.EnrichedBlock{Block: ethmodel.Block{Number: number}}, nil
 }
 
@@ -75,10 +76,14 @@ type recordingHandler struct {
 	blocks  []uint64
 	reorgs  []*ethmodel.ReorgEvent
 	deleted func(forkHeight uint64)
+	state   *memoryState
 }
 
 func (h *recordingHandler) HandleBlock(_ context.Context, block *ethmodel.EnrichedBlock) error {
 	h.blocks = append(h.blocks, block.Block.Number)
+	if h.state != nil {
+		h.state.hashes[block.Block.Number] = block.Block.Hash
+	}
 	return nil
 }
 
@@ -122,9 +127,11 @@ func (s *memoryState) MarkFinalized(_ context.Context, finalizedHeight uint64) (
 
 func TestTickResumesSequentiallyThroughTip(t *testing.T) {
 	processor := &recordingProcessor{}
-	handler := &recordingHandler{}
+	state := newMemoryState()
+	state.hashes[94] = common.Hash{} // parent of first resumed block
+	handler := &recordingHandler{state: state}
 	progress := &memoryProgress{last: 94, exists: true}
-	runner, err := New(fakeChain{tip: 100}, processor, handler, progress, newMemoryState(), Options{
+	runner, err := New(fakeChain{tip: 100}, processor, handler, progress, state, Options{
 		Interval: time.Second, FinalityDepth: 2, Confirmations: 2, MaxBlocksPerTick: 10, MaxLag: 100,
 	})
 	if err != nil {
@@ -151,9 +158,11 @@ func TestTickResumesSequentiallyThroughTip(t *testing.T) {
 
 func TestTickFollowsLiveTipWithZeroConfirmations(t *testing.T) {
 	processor := &recordingProcessor{}
-	handler := &recordingHandler{}
+	state := newMemoryState()
+	state.hashes[97] = common.Hash{}
+	handler := &recordingHandler{state: state}
 	progress := &memoryProgress{last: 97, exists: true}
-	runner, err := New(fakeChain{tip: 100}, processor, handler, progress, newMemoryState(), Options{
+	runner, err := New(fakeChain{tip: 100}, processor, handler, progress, state, Options{
 		Interval: time.Second, FinalityDepth: 64, Confirmations: 0, MaxBlocksPerTick: 10, MaxLag: 100,
 	})
 	if err != nil {
@@ -169,12 +178,16 @@ func TestTickFollowsLiveTipWithZeroConfirmations(t *testing.T) {
 	}
 }
 
-func TestTickStartsAtTargetWithoutProgress(t *testing.T) {
+func TestTickStartsAtSafeHeadWithoutProgress(t *testing.T) {
+	// Empty DB + Confirmations=0 still starts at tip-FinalityDepth (safeHead),
+	// not the live tip — Confirmations only governs steady-state following.
 	processor := &recordingProcessor{}
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	runner, err := New(fakeChain{tip: 100}, processor, &recordingHandler{}, &memoryProgress{}, newMemoryState(), Options{
-		Interval: time.Second, FinalityDepth: 5, Confirmations: 5, Logger: logger,
+	state := newMemoryState()
+	handler := &recordingHandler{state: state}
+	runner, err := New(fakeChain{tip: 100}, processor, handler, &memoryProgress{}, state, Options{
+		Interval: time.Second, FinalityDepth: 5, Confirmations: 0, MaxBlocksPerTick: 1, Logger: logger,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -184,7 +197,7 @@ func TestTickStartsAtTargetWithoutProgress(t *testing.T) {
 		t.Fatalf("tick: %v", err)
 	}
 	if !equalBlocks(processor.blocks, []uint64{95}) {
-		t.Errorf("processed = %v, want [95]", processor.blocks)
+		t.Errorf("processed = %v, want [95] (tip - FinalityDepth)", processor.blocks)
 	}
 	for _, want := range []string{
 		`"msg":"db out of sync; starting fresh"`,
@@ -197,13 +210,15 @@ func TestTickStartsAtTargetWithoutProgress(t *testing.T) {
 }
 
 func TestTickStartsFreshWhenDBOutOfSync(t *testing.T) {
-	// Intentional data-skip: lag > MaxLag jumps to target, not last+1.
+	// Intentional data-skip: lag > MaxLag jumps to tip-FinalityDepth, not last+1.
 	processor := &recordingProcessor{}
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	state := newMemoryState()
+	handler := &recordingHandler{state: state}
 	// tip=200, last=50 => lag 150 > MaxLag 100
-	runner, err := New(fakeChain{tip: 200}, processor, &recordingHandler{}, &memoryProgress{last: 50, exists: true}, newMemoryState(), Options{
-		Interval: time.Second, FinalityDepth: 5, Confirmations: 5, MaxLag: 100, Logger: logger,
+	runner, err := New(fakeChain{tip: 200}, processor, handler, &memoryProgress{last: 50, exists: true}, state, Options{
+		Interval: time.Second, FinalityDepth: 5, Confirmations: 0, MaxBlocksPerTick: 1, MaxLag: 100, Logger: logger,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -212,7 +227,7 @@ func TestTickStartsFreshWhenDBOutOfSync(t *testing.T) {
 	if err := runner.tick(context.Background()); err != nil {
 		t.Fatalf("tick: %v", err)
 	}
-	// target = 200 - 5 = 195 (blocks 51-194 are intentionally skipped)
+	// safeHead = 200 - 5 = 195 (blocks 51-194 are intentionally skipped)
 	if !equalBlocks(processor.blocks, []uint64{195}) {
 		t.Errorf("processed = %v, want [195]", processor.blocks)
 	}
@@ -231,7 +246,10 @@ func TestTickStartsFreshWhenDBOutOfSync(t *testing.T) {
 func TestTickLogsBlockProcessingProgress(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	runner, err := New(fakeChain{tip: 100}, &recordingProcessor{}, &recordingHandler{}, &memoryProgress{last: 96, exists: true}, newMemoryState(), Options{
+	state := newMemoryState()
+	state.hashes[96] = common.Hash{}
+	handler := &recordingHandler{state: state}
+	runner, err := New(fakeChain{tip: 100}, &recordingProcessor{}, handler, &memoryProgress{last: 96, exists: true}, state, Options{
 		Interval: time.Second, FinalityDepth: 2, Confirmations: 2, MaxBlocksPerTick: 10, MaxLag: 100, Logger: logger,
 	})
 	if err != nil {
@@ -261,7 +279,9 @@ func TestTickLogsBlockProcessingProgress(t *testing.T) {
 
 func TestTickFinalizesAgedBlocks(t *testing.T) {
 	state := newMemoryState()
-	runner, err := New(fakeChain{tip: 100}, &recordingProcessor{}, &recordingHandler{}, &memoryProgress{last: 99, exists: true}, state, Options{
+	state.hashes[99] = common.Hash{}
+	handler := &recordingHandler{state: state}
+	runner, err := New(fakeChain{tip: 100}, &recordingProcessor{}, handler, &memoryProgress{last: 99, exists: true}, state, Options{
 		Interval: time.Second, FinalityDepth: 10, Confirmations: 0, MaxBlocksPerTick: 10, MaxLag: 100,
 	})
 	if err != nil {
@@ -276,6 +296,42 @@ func TestTickFinalizesAgedBlocks(t *testing.T) {
 	}
 }
 
+func TestTickErrorsOnMissingParentGap(t *testing.T) {
+	// Resume at last+1 but parent hash is missing => ErrChainGap.
+	state := newMemoryState()
+	// deliberately do not seed hashes[100]
+	runner, err := New(fakeChain{tip: 101}, &recordingProcessor{}, &recordingHandler{}, &memoryProgress{last: 100, exists: true}, state, Options{
+		Interval: time.Second, FinalityDepth: 64, Confirmations: 0, MaxBlocksPerTick: 10, MaxLag: 100,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	err = runner.tick(context.Background())
+	if !errors.Is(err, ErrChainGap) {
+		t.Fatalf("tick err = %v, want ErrChainGap", err)
+	}
+}
+
+func TestTickWarnsWhenBehindTarget(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	state := newMemoryState()
+	state.hashes[90] = common.Hash{}
+	handler := &recordingHandler{state: state}
+	runner, err := New(fakeChain{tip: 100}, &recordingProcessor{}, handler, &memoryProgress{last: 90, exists: true}, state, Options{
+		Interval: time.Second, FinalityDepth: 2, Confirmations: 0, MaxBlocksPerTick: 2, MaxLag: 100, Logger: logger,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := runner.tick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if !strings.Contains(logs.String(), `"msg":"tick ended behind target; will continue next tick"`) {
+		t.Errorf("logs = %q, want behind-target warning", logs.String())
+	}
+}
+
 func TestTickReorgRewindsToCommonAncestor(t *testing.T) {
 	// Stored chain: 97,98,99,100 with seed hashes. Canonical chain agrees at 98
 	// but diverges at 99+. Processing 101 (parent != stored 100) triggers a
@@ -285,28 +341,24 @@ func TestTickReorgRewindsToCommonAncestor(t *testing.T) {
 		h[0], h[1] = byte(n), tag
 		return h
 	}
-	// Canonical (node) hashes for the walk-back: agree with stored at 98 only.
 	canonical := map[uint64]common.Hash{
-		98:  seed(98, 'a'),  // matches stored
-		99:  seed(99, 'z'),  // differs from stored
-		100: seed(100, 'z'), // differs from stored
+		98:  seed(98, 'a'),
+		99:  seed(99, 'z'),
+		100: seed(100, 'z'),
 	}
 	chain := newChain(101, canonical)
 
 	state := newMemoryState()
 	state.hashes[97] = hashFor(seed(97, 'a'))
 	state.hashes[98] = hashFor(seed(98, 'a'))
-	state.hashes[99] = hashFor(seed(99, 'a'))   // stale
-	state.hashes[100] = hashFor(seed(100, 'a')) // stale
+	state.hashes[99] = hashFor(seed(99, 'a'))
+	state.hashes[100] = hashFor(seed(100, 'a'))
 
-	// Processor: block 101's parent is the NEW canonical 100 (tag z), which does
-	// not match the stored 100 (tag a) -> reorg. After rewind, replayed blocks
-	// 99,100,101 report the canonical parents that link forward.
 	proc := &parentedProcessor{
 		parents: map[uint64]common.Hash{
-			99:  hashFor(seed(98, 'a')),  // links to ancestor 98 (unchanged)
-			100: hashFor(seed(99, 'z')),  // links to new 99
-			101: hashFor(seed(100, 'z')), // links to new 100 -> mismatch vs stored 100
+			99:  hashFor(seed(98, 'a')),
+			100: hashFor(seed(99, 'z')),
+			101: hashFor(seed(100, 'z')),
 		},
 		hashes: map[uint64]common.Hash{
 			99:  hashFor(seed(99, 'z')),
@@ -315,9 +367,7 @@ func TestTickReorgRewindsToCommonAncestor(t *testing.T) {
 		},
 	}
 
-	handler := &recordingHandler{}
-	// Simulate the store side of HandleReorg: drop stale stored hashes above fork
-	// and let replay repopulate them.
+	handler := &recordingHandler{state: state}
 	handler.deleted = func(fork uint64) {
 		for h := range state.hashes {
 			if h > fork {
@@ -347,7 +397,6 @@ func TestTickReorgRewindsToCommonAncestor(t *testing.T) {
 	if ev.OldMax != 100 {
 		t.Errorf("OldMax = %d, want 100", ev.OldMax)
 	}
-	// Replay must reprocess the canonical suffix 99,100,101.
 	want := []uint64{99, 100, 101}
 	if !equalBlocks(handler.blocks, want) {
 		t.Errorf("handled after reorg = %v, want %v", handler.blocks, want)
@@ -360,7 +409,6 @@ func TestTickReorgDeeperThanFinalityErrors(t *testing.T) {
 		h[0], h[1] = byte(n), tag
 		return h
 	}
-	// Canonical never agrees with stored within FinalityDepth => deep reorg.
 	canonical := map[uint64]common.Hash{
 		98:  seed(98, 'z'),
 		99:  seed(99, 'z'),
@@ -375,7 +423,7 @@ func TestTickReorgDeeperThanFinalityErrors(t *testing.T) {
 
 	proc := &parentedProcessor{
 		parents: map[uint64]common.Hash{
-			101: hashFor(seed(100, 'z')), // mismatch vs stored 100
+			101: hashFor(seed(100, 'z')),
 		},
 		hashes: map[uint64]common.Hash{101: hashFor(seed(101, 'z'))},
 	}
@@ -390,6 +438,39 @@ func TestTickReorgDeeperThanFinalityErrors(t *testing.T) {
 	err = runner.tick(context.Background())
 	if !errors.Is(err, ErrDeepReorg) {
 		t.Fatalf("tick err = %v, want ErrDeepReorg", err)
+	}
+}
+
+func TestRunStopsOnDeepReorg(t *testing.T) {
+	seed := func(n uint64, tag byte) common.Hash {
+		var h common.Hash
+		h[0], h[1] = byte(n), tag
+		return h
+	}
+	canonical := map[uint64]common.Hash{
+		98:  seed(98, 'z'),
+		99:  seed(99, 'z'),
+		100: seed(100, 'z'),
+	}
+	state := newMemoryState()
+	state.hashes[98] = hashFor(seed(98, 'a'))
+	state.hashes[99] = hashFor(seed(99, 'a'))
+	state.hashes[100] = hashFor(seed(100, 'a'))
+	proc := &parentedProcessor{
+		parents: map[uint64]common.Hash{101: hashFor(seed(100, 'z'))},
+		hashes:  map[uint64]common.Hash{101: hashFor(seed(101, 'z'))},
+	}
+	runner, err := New(newChain(101, canonical), proc, &recordingHandler{}, &memoryProgress{last: 100, exists: true}, state, Options{
+		Interval: 10 * time.Millisecond, FinalityDepth: 2, Confirmations: 0, MaxBlocksPerTick: 50, MaxLag: 100,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err = runner.Run(ctx)
+	if !errors.Is(err, ErrDeepReorg) {
+		t.Fatalf("Run err = %v, want ErrDeepReorg", err)
 	}
 }
 

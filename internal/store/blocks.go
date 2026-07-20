@@ -48,10 +48,10 @@ ON CONFLICT (chain_id, block_number) DO UPDATE SET
 // InsertTransactions batch-inserts flattened transfer rows.
 // Empty slices are a no-op so blocks with no matched rows still succeed.
 //
-// Rows are keyed by deterministic ref_id; ON CONFLICT DO NOTHING makes
-// reprocessing safe. Orphaned rows after a reorg are cleaned up by
-// DeleteBlocksAbove, which deletes by block_height (ref_id excludes the block
-// hash, so a height-based delete is the reliable way to purge stale rows).
+// Rows are keyed by deterministic ref_id. ON CONFLICT updates mutable location
+// columns (block_hash, block_height) so a partial failure between reorg delete
+// and replay cannot leave a row pointing at an orphaned block. Orphaned rows
+// after a reorg are normally cleaned up by DeleteBlocksAbove (by block_height).
 func InsertTransactions(ctx context.Context, tx pgx.Tx, rows []ethmodel.Transaction) error {
 	if len(rows) == 0 {
 		return nil
@@ -62,7 +62,16 @@ INSERT INTO evm_client.transactions (
     ref_id, tx_hash, from_address, to_address,
     amount, fee, token, block_hash, block_height, chain_id
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (ref_id) DO NOTHING`
+ON CONFLICT (ref_id) DO UPDATE SET
+    tx_hash = EXCLUDED.tx_hash,
+    from_address = EXCLUDED.from_address,
+    to_address = EXCLUDED.to_address,
+    amount = EXCLUDED.amount,
+    fee = EXCLUDED.fee,
+    token = EXCLUDED.token,
+    block_hash = EXCLUDED.block_hash,
+    block_height = EXCLUDED.block_height,
+    chain_id = EXCLUDED.chain_id`
 
 	batch := &pgx.Batch{}
 	for _, row := range rows {

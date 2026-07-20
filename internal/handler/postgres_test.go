@@ -196,3 +196,106 @@ func TestPostgresHandleBlock(t *testing.T) {
 		t.Fatalf("empty block txs = %d, want 0", txCount)
 	}
 }
+
+func TestPostgresHandleReorg(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+
+	if err := store.MigrateUp(dsn); err != nil {
+		t.Fatalf("MigrateUp: %v", err)
+	}
+	pool, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := NewPostgres(pool, logger)
+
+	const chainID uint64 = 1
+	const forkHeight uint64 = 900000050
+	const orphanA = forkHeight + 1
+	const orphanB = forkHeight + 2
+
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM evm_client.transactions WHERE chain_id = $1 AND block_height BETWEEN $2 AND $3`, chainID, forkHeight, orphanB)
+		_, _ = pool.Exec(ctx, `DELETE FROM evm_client.blocks WHERE chain_id = $1 AND block_number BETWEEN $2 AND $3`, chainID, forkHeight, orphanB)
+	})
+
+	seed := func(n uint64) common.Hash {
+		var hash common.Hash
+		hash[0] = byte(n)
+		return hash
+	}
+	to := common.HexToAddress("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	insert := func(n uint64) {
+		t.Helper()
+		enriched := &ethmodel.EnrichedBlock{
+			Block: ethmodel.Block{
+				ChainID: chainID, Number: n, Hash: seed(n), ParentHash: seed(n - 1),
+				Time: time.Unix(1_700_000_000, 0).UTC(), State: ethmodel.BlockStateUnfinalized,
+				ProcessingStatus: ethmodel.BlockProcessingPending,
+			},
+			Transactions: []ethmodel.Transaction{{
+				RefID: uuid.New(), TxHash: common.BigToHash(big.NewInt(int64(n))),
+				From: common.HexToAddress("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+				To:   &to, Amount: big.NewInt(int64(n)), Fee: big.NewInt(21_000),
+				Token: common.Address{}, BlockHash: seed(n), BlockHeight: n, ChainID: chainID,
+			}},
+		}
+		if err := h.HandleBlock(ctx, enriched); err != nil {
+			t.Fatalf("HandleBlock(%d): %v", n, err)
+		}
+	}
+	insert(forkHeight)
+	insert(orphanA)
+	insert(orphanB)
+
+	ev := &ethmodel.ReorgEvent{ChainID: chainID, ForkHeight: forkHeight, OldMax: orphanB}
+	if err := h.HandleReorg(ctx, ev); err != nil {
+		t.Fatalf("HandleReorg: %v", err)
+	}
+
+	if len(ev.OrphanedBlocks) != 2 {
+		t.Fatalf("OrphanedBlocks = %d, want 2", len(ev.OrphanedBlocks))
+	}
+	if ev.OrphanedBlocks[0].Number != orphanA || ev.OrphanedBlocks[1].Number != orphanB {
+		t.Fatalf("OrphanedBlocks numbers = %d,%d want %d,%d",
+			ev.OrphanedBlocks[0].Number, ev.OrphanedBlocks[1].Number, orphanA, orphanB)
+	}
+	if len(ev.OrphanedTransactions) != 2 {
+		t.Fatalf("OrphanedTransactions = %d, want 2", len(ev.OrphanedTransactions))
+	}
+
+	var remainingBlocks, remainingTxs int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM evm_client.blocks WHERE chain_id = $1 AND block_number > $2`,
+		chainID, forkHeight,
+	).Scan(&remainingBlocks); err != nil {
+		t.Fatalf("count blocks: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM evm_client.transactions WHERE chain_id = $1 AND block_height > $2`,
+		chainID, forkHeight,
+	).Scan(&remainingTxs); err != nil {
+		t.Fatalf("count txs: %v", err)
+	}
+	if remainingBlocks != 0 || remainingTxs != 0 {
+		t.Fatalf("after reorg: blocks=%d txs=%d above fork, want 0/0", remainingBlocks, remainingTxs)
+	}
+
+	var kept int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM evm_client.blocks WHERE chain_id = $1 AND block_number = $2`,
+		chainID, forkHeight,
+	).Scan(&kept); err != nil {
+		t.Fatalf("count fork block: %v", err)
+	}
+	if kept != 1 {
+		t.Fatalf("fork block kept = %d, want 1", kept)
+	}
+}

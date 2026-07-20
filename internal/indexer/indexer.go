@@ -18,12 +18,17 @@ import (
 )
 
 // ErrDBOutOfSync indicates the DB max indexed block is missing or too far
-// behind the chain tip; the indexer starts fresh from target/StartBlock.
+// behind the chain tip; the indexer starts fresh from safeHead/StartBlock.
 var ErrDBOutOfSync = errors.New("indexer: db out of sync")
 
 // ErrDeepReorg indicates a reorg that reaches deeper than FinalityDepth, past
 // the point the indexer treats as final. It is not auto-healed.
 var ErrDeepReorg = errors.New("indexer: reorg deeper than finality depth")
+
+// ErrChainGap indicates the stored chain is missing a parent block that the
+// indexer expected to find (a hole below MAX). Continuity must be repaired
+// before indexing can continue.
+var ErrChainGap = errors.New("indexer: stored chain has a gap")
 
 const defaultMaxLag uint64 = 100
 
@@ -56,9 +61,12 @@ type chainStore interface {
 type Options struct {
 	Interval time.Duration
 	// FinalityDepth marks blocks final once the tip is this many blocks ahead,
-	// and bounds how far a reorg may rewind.
+	// and bounds how far a reorg may rewind. Out-of-sync / empty-DB restarts
+	// also jump to tip - FinalityDepth (not the live tip) so the first blocks
+	// have a confirmation buffer.
 	FinalityDepth uint64
-	// Confirmations is how far behind the tip to index. Zero = live tip.
+	// Confirmations is how far behind the tip to index in steady state.
+	// Zero = live tip.
 	Confirmations    uint64
 	MaxBlocksPerTick uint64
 	// MaxLag is the maximum allowed tip-last gap before starting fresh.
@@ -77,6 +85,10 @@ type Indexer struct {
 	state     chainStore
 	options   Options
 	next      uint64
+	// bootstrap is set when initialize starts fresh (empty DB / out of sync).
+	// The first block at this height may lack a stored parent; every later
+	// block must link to a stored parent.
+	bootstrap *uint64
 	ready     atomic.Bool
 	lastTick  atomic.Int64
 }
@@ -113,13 +125,19 @@ func (i *Indexer) LastTick() time.Time {
 }
 
 // Run polls immediately and then at the configured interval until cancellation.
+// ErrDeepReorg is fatal: the process stops so operators can repair the DB.
 func (i *Indexer) Run(ctx context.Context) error {
 	ticker := time.NewTicker(i.options.Interval)
 	defer ticker.Stop()
 
 	for {
-		// TODO(#8): distinguish transient vs permanent tick errors; backoff or fatal exit.
+		// TODO(#8): distinguish remaining transient vs permanent tick errors;
+		// backoff or fatal exit. ErrDeepReorg is already fatal below.
 		if err := i.tick(ctx); err != nil && ctx.Err() == nil {
+			if errors.Is(err, ErrDeepReorg) || errors.Is(err, ErrChainGap) {
+				i.options.Logger.ErrorContext(ctx, "fatal index error; stopping", "error", err)
+				return err
+			}
 			i.options.Logger.ErrorContext(ctx, "index blocks", "error", err)
 		}
 		select {
@@ -207,6 +225,17 @@ func (i *Indexer) processRange(ctx context.Context, tip, target uint64) error {
 			"elapsed_ms", time.Since(batchStarted).Milliseconds(),
 		)
 	}
+	// MaxBlocksPerTick / budget can leave us behind target intentionally for
+	// catch-up; surface that so operators notice a stalled recovery.
+	if i.next <= target {
+		i.options.Logger.WarnContext(ctx, "tick ended behind target; will continue next tick",
+			"next_block", i.next,
+			"target", target,
+			"tip", tip,
+			"processed", processed,
+			"budget", budget,
+		)
+	}
 	return nil
 }
 
@@ -223,7 +252,15 @@ func (i *Indexer) reconcile(ctx context.Context, block *ethmodel.EnrichedBlock) 
 	if err != nil {
 		return false, fmt.Errorf("reorg: read stored hash at %d: %w", n-1, err)
 	}
-	if !exists || stored == block.Block.ParentHash {
+	if !exists {
+		// Only the bootstrap height (first block after an empty/out-of-sync
+		// start) may lack a stored parent. Anything else is a chain gap.
+		if i.bootstrap != nil && n == *i.bootstrap {
+			return false, nil
+		}
+		return false, fmt.Errorf("%w: missing parent block %d for block %d", ErrChainGap, n-1, n)
+	}
+	if stored == block.Block.ParentHash {
 		return false, nil
 	}
 
@@ -250,7 +287,8 @@ func (i *Indexer) reconcile(ctx context.Context, block *ethmodel.EnrichedBlock) 
 
 // findCommonAncestor walks back from height comparing the canonical hash at
 // each height (from the node) against the hash we stored, returning the highest
-// height where they agree. It fails with ErrDeepReorg if no match is found
+// height where they agree. A missing stored row mid-walk is ErrChainGap (not
+// treated as an ancestor). ErrDeepReorg is returned if no match is found
 // within FinalityDepth blocks.
 func (i *Indexer) findCommonAncestor(ctx context.Context, from uint64) (uint64, error) {
 	for h := from; ; h-- {
@@ -262,8 +300,7 @@ func (i *Indexer) findCommonAncestor(ctx context.Context, from uint64) (uint64, 
 			return 0, fmt.Errorf("reorg: read stored hash at %d: %w", h, err)
 		}
 		if !exists {
-			// Nothing stored at h; the chain below is intact, fork from here.
-			return h, nil
+			return 0, fmt.Errorf("%w: missing stored block %d during reorg walk-back from %d", ErrChainGap, h, from)
 		}
 		hdr, err := i.head.HeaderByNumber(ctx, h)
 		if err != nil {
@@ -307,9 +344,13 @@ func (i *Indexer) initialize(ctx context.Context, tip, target uint64) error {
 	switch {
 	case exists && last <= tip && tip-last <= i.options.MaxLag:
 		i.next = last + 1
+		i.bootstrap = nil
 	default:
 		// Intentional: when lag exceeds MaxLag (or DB is empty), abandon catch-up
-		// and jump to target/StartBlock. Blocks between last and next are skipped.
+		// and jump to StartBlock or tip-FinalityDepth (safeHead). Confirmations
+		// only controls steady-state tip-following; the fresh-start height keeps
+		// a confirmation buffer so the first blocks are not tip-only with no
+		// ancestors. Blocks between last and next are skipped.
 		i.options.Logger.WarnContext(ctx, "db out of sync; starting fresh",
 			"exists", exists,
 			"last_indexed", last,
@@ -319,9 +360,13 @@ func (i *Indexer) initialize(ctx context.Context, tip, target uint64) error {
 		)
 		if i.options.StartBlock != nil {
 			i.next = *i.options.StartBlock
-		} else {
+		} else if tip < i.options.FinalityDepth {
 			i.next = target
+		} else {
+			i.next = tip - i.options.FinalityDepth
 		}
+		start := i.next
+		i.bootstrap = &start
 	}
 	i.options.Logger.InfoContext(ctx, "indexer ready",
 		"next_block", i.next,

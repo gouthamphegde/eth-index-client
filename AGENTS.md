@@ -22,15 +22,17 @@ expects `make fmt vet test` before a PR. CI (`.github/workflows/ci.yml`) runs `g
 - `DATABASE_URL` is required. Resume progress is derived from `MAX(block_number)` in
  `evm_client.blocks` (no file cursor). If the DB is empty or more than
  `ETH_INDEX_MAX_LAG` (default 100) blocks behind tip, the indexer logs
- `db out of sync` and starts fresh at `target` = `tip - ETH_INDEX_CONFIRMATIONS`
- (or `ETH_INDEX_START_BLOCK`). That jump intentionally skips the lag gap; use
+ `db out of sync` and starts fresh at `tip - FinalityDepth` (or
+ `ETH_INDEX_START_BLOCK`). That jump intentionally skips the lag gap; use
  `ETH_INDEX_START_BLOCK` / a backfill if those blocks are needed.
-- The indexer follows the chain **tip** (`ETH_INDEX_CONFIRMATIONS` default `0`),
- writing blocks as `unfinalized`. It detects reorgs by parent-hash linkage,
- rewinds to the common ancestor (deleting orphaned blocks/transactions and
- emitting a reorg event), then reprocesses the canonical chain. Blocks aged past
- `ETH_INDEX_FINALITY_DEPTH` (default 64) are promoted to `finalized`. A reorg
- deeper than the finality depth is refused with an error, not auto-healed.
+- The indexer follows the chain **tip** in steady state
+ (`ETH_INDEX_CONFIRMATIONS` default `0`), writing blocks as `unfinalized`. It
+ detects reorgs by parent-hash linkage, rewinds to the common ancestor
+ (deleting orphaned blocks/transactions and emitting a reorg event), then
+ reprocesses the canonical chain. Blocks aged past `ETH_INDEX_FINALITY_DEPTH`
+ (default 64) are promoted to `finalized`. A reorg deeper than the finality
+ depth, or a gap in the stored parent chain, is fatal (process exits) so
+ operators can intervene.
 - No secret is provisioned in this environment. The public endpoint
   `https://ethereum-rpc.publicnode.com` works from the cloud VM (egress allowed) and is handy for a
   quick end-to-end run. Prefer a user-provided provider (Infura/Alchemy) for sustained use.

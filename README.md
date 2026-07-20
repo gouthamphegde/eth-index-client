@@ -25,7 +25,7 @@ $EDITOR .env
 | `ETH_INDEX_RPC_URL_ETHEREUM` | yes | — | Ethereum JSON-RPC URL (chain id must be 1) |
 | `DATABASE_URL` | yes | — | Postgres DSN (use `search_path=evm_client,public`) |
 | `ETH_INDEX_HTTP_ADDR` | no | `:8080` | Health HTTP listen address |
-| `ETH_INDEX_START_BLOCK` | no | — | Start height when DB is empty/out of sync (else `target`) |
+| `ETH_INDEX_START_BLOCK` | no | — | Start height when DB is empty/out of sync (else `tip - FinalityDepth`) |
 | `ETH_INDEX_MAX_LAG` | no | `100` | Max `tip - last_indexed` gap before starting fresh |
 | `ETH_INDEX_CONFIRMATIONS` | no | `0` | Blocks to stay behind the tip. `0` follows the live tip |
 | `ETH_INDEX_FINALITY_DEPTH` | no | `64` | Confirmations after which a block is marked finalized; also caps reorg rewind depth |
@@ -65,9 +65,10 @@ On startup the indexer reads `MAX(block_number)` from `evm_client.blocks`:
 - If a max exists and `tip - last <= ETH_INDEX_MAX_LAG` → resume at `last + 1`
   (a reorg that happened while stopped is detected on the first block).
 - Otherwise (empty table, or lag too large) → log `db out of sync` and **start
-  fresh** at `ETH_INDEX_START_BLOCK` if set, else `target` (`tip -
-  Confirmations`). Blocks between `last` and the new start are **not**
-  backfilled.
+  fresh** at `ETH_INDEX_START_BLOCK` if set, else `tip - FinalityDepth`
+  (`safeHead`). `Confirmations` only controls steady-state tip-following; the
+  fresh-start height keeps a confirmation buffer so the first blocks have
+  ancestors. Blocks between `last` and the new start are **not** backfilled.
 
 `MAX(block_number)` is gap-blind: holes below the max are not detected. After a
 crash or an out-of-sync jump, verify continuity (or backfill) before relying on
