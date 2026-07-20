@@ -25,8 +25,10 @@ $EDITOR .env
 | `ETH_INDEX_RPC_URL_ETHEREUM` | yes | — | Ethereum JSON-RPC URL (chain id must be 1) |
 | `DATABASE_URL` | yes | — | Postgres DSN (use `search_path=evm_client,public`) |
 | `ETH_INDEX_HTTP_ADDR` | no | `:8080` | Health HTTP listen address |
-| `ETH_INDEX_START_BLOCK` | no | — | Start height when DB is empty/out of sync (else `safeHead`) |
+| `ETH_INDEX_START_BLOCK` | no | — | Start height when DB is empty/out of sync (else `target`) |
 | `ETH_INDEX_MAX_LAG` | no | `100` | Max `tip - last_indexed` gap before starting fresh |
+| `ETH_INDEX_CONFIRMATIONS` | no | `0` | Blocks to stay behind the tip. `0` follows the live tip |
+| `ETH_INDEX_FINALITY_DEPTH` | no | `64` | Confirmations after which a block is marked finalized; also caps reorg rewind depth |
 | `ETH_INDEX_TRACE_ENABLED` | no | `false` | Reserved for call-trace enrichment |
 
 The current built-in registry ships with **Ethereum mainnet** only. The RPC URL
@@ -37,14 +39,35 @@ defaults (chain id, finality depth, expected block time) live in
 `ETH_INDEX_CURSOR_PATH` / the file cursor are **removed**. Resume progress comes
 from `MAX(block_number)` in `evm_client.blocks` for the chain.
 
+### Tip-following and reorg handling
+
+The indexer follows the chain **tip** so events are available with no
+confirmation delay (`ETH_INDEX_CONFIRMATIONS=0`). Each poll it indexes up to
+`target = tip - Confirmations`, writing new blocks with state `unfinalized`.
+
+Because the tip is reorg-prone, every new block is checked for continuity: its
+`parentHash` must equal the stored hash of the previous height. On a mismatch
+the indexer walks back (comparing the node's canonical header hash against the
+stored hash at each height) to the **common ancestor**, deletes the orphaned
+blocks and their transactions, emits a reorg notification with a snapshot of
+what was removed, and reprocesses the canonical chain forward. A reorg deeper
+than `ETH_INDEX_FINALITY_DEPTH` is refused with an error rather than silently
+healed.
+
+Once a block ages past `ETH_INDEX_FINALITY_DEPTH` confirmations
+(`block_number <= tip - FinalityDepth`) it is promoted to state `finalized` and
+is no longer reorg-eligible.
+
 ### Resume / out-of-sync behavior
 
 On startup the indexer reads `MAX(block_number)` from `evm_client.blocks`:
 
-- If a max exists and `tip - last <= ETH_INDEX_MAX_LAG` → resume at `last + 1`.
+- If a max exists and `tip - last <= ETH_INDEX_MAX_LAG` → resume at `last + 1`
+  (a reorg that happened while stopped is detected on the first block).
 - Otherwise (empty table, or lag too large) → log `db out of sync` and **start
-  fresh** at `ETH_INDEX_START_BLOCK` if set, else `tip - FinalityDepth`
-  (`safeHead`). Blocks between `last` and the new start are **not** backfilled.
+  fresh** at `ETH_INDEX_START_BLOCK` if set, else `target` (`tip -
+  Confirmations`). Blocks between `last` and the new start are **not**
+  backfilled.
 
 `MAX(block_number)` is gap-blind: holes below the max are not detected. After a
 crash or an out-of-sync jump, verify continuity (or backfill) before relying on
