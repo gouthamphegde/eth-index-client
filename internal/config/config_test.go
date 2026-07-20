@@ -134,6 +134,8 @@ func TestLoadProcessingOptions(t *testing.T) {
 	t.Setenv(traceEnabledEnv, "true")
 	t.Setenv(startBlockEnv, "123")
 	t.Setenv(maxLagEnv, "250")
+	t.Setenv(confirmationsEnv, "3")
+	t.Setenv(finalityDepthEnv, "32")
 
 	got, err := Load("ethereum")
 	if err != nil {
@@ -148,6 +150,46 @@ func TestLoadProcessingOptions(t *testing.T) {
 	if got.MaxLag != 250 {
 		t.Errorf("MaxLag = %d, want 250", got.MaxLag)
 	}
+	if got.Confirmations != 3 {
+		t.Errorf("Confirmations = %d, want 3", got.Confirmations)
+	}
+	if got.FinalityDepth != 32 {
+		t.Errorf("FinalityDepth = %d, want 32 (env override)", got.FinalityDepth)
+	}
+}
+
+func TestLoadConfirmationsDefaultsToZero(t *testing.T) {
+	t.Setenv("ETH_INDEX_RPC_URL_ETHEREUM", "https://rpc.example/eth")
+
+	got, err := Load("ethereum")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Confirmations != 0 {
+		t.Errorf("Confirmations = %d, want 0 (live tip)", got.Confirmations)
+	}
+	if got.FinalityDepth != 64 {
+		t.Errorf("FinalityDepth = %d, want registry default 64", got.FinalityDepth)
+	}
+}
+
+func TestLoadRejectsInvalidNumericOptions(t *testing.T) {
+	for _, env := range []string{confirmationsEnv, finalityDepthEnv} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv("ETH_INDEX_RPC_URL_ETHEREUM", "https://rpc.example/eth")
+			t.Setenv(env, "not-a-number")
+			if _, err := Load("ethereum"); err == nil {
+				t.Fatalf("Load %s=not-a-number err = nil, want error", env)
+			}
+		})
+	}
+	t.Run("finality depth zero rejected", func(t *testing.T) {
+		t.Setenv("ETH_INDEX_RPC_URL_ETHEREUM", "https://rpc.example/eth")
+		t.Setenv(finalityDepthEnv, "0")
+		if _, err := Load("ethereum"); err == nil {
+			t.Fatal("Load FinalityDepth=0 err = nil, want error")
+		}
+	})
 }
 
 func TestLoadMaxLagRejectsZero(t *testing.T) {

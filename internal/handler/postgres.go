@@ -48,3 +48,34 @@ func (p *Postgres) HandleBlock(ctx context.Context, block *ethmodel.EnrichedBloc
 	)
 	return nil
 }
+
+// HandleReorg deletes the orphaned blocks and transactions above the common
+// ancestor in one transaction and records the pre-deletion snapshot on the
+// event, so a downstream notifier can diff it against the replayed chain.
+func (p *Postgres) HandleReorg(ctx context.Context, ev *ethmodel.ReorgEvent) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("handler: begin tx for reorg above %d: %w", ev.ForkHeight, err)
+	}
+	defer tx.Rollback(ctx)
+
+	blocks, txs, err := store.DeleteBlocksAbove(ctx, tx, ev.ChainID, ev.ForkHeight)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("handler: commit reorg above %d: %w", ev.ForkHeight, err)
+	}
+
+	ev.OrphanedBlocks = blocks
+	ev.OrphanedTransactions = txs
+
+	p.logger.WarnContext(ctx, "reorg reverted",
+		"chain_id", ev.ChainID,
+		"fork_height", ev.ForkHeight,
+		"old_max", ev.OldMax,
+		"orphaned_blocks", len(blocks),
+		"orphaned_transactions", len(txs),
+	)
+	return nil
+}

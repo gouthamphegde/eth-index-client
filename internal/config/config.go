@@ -36,8 +36,15 @@ type Chain struct {
 	RPCURL string
 
 	// FinalityDepth is the number of confirmations after which a block is
-	// treated as final by the indexer.
+	// treated as final by the indexer. It no longer gates what gets indexed
+	// (see Confirmations); it only marks blocks finalized and bounds how far
+	// a reorg may rewind.
 	FinalityDepth uint64
+
+	// Confirmations is how many blocks behind the chain tip the indexer stays
+	// while following the head. Zero means index the live tip with no delay;
+	// blocks written above the finality line are reorg-eligible.
+	Confirmations uint64
 
 	// BlockTime is the expected interval between blocks. Used as a hint
 	// for poll cadence; not a strict guarantee from the chain.
@@ -68,10 +75,12 @@ const DatabaseURLEnv = "DATABASE_URL"
 const HTTPAddrEnv = "ETH_INDEX_HTTP_ADDR"
 
 const (
-	traceEnabledEnv = "ETH_INDEX_TRACE_ENABLED"
-	startBlockEnv   = "ETH_INDEX_START_BLOCK"
-	maxLagEnv       = "ETH_INDEX_MAX_LAG"
-	defaultHTTPAddr = ":8080"
+	traceEnabledEnv  = "ETH_INDEX_TRACE_ENABLED"
+	startBlockEnv    = "ETH_INDEX_START_BLOCK"
+	maxLagEnv        = "ETH_INDEX_MAX_LAG"
+	confirmationsEnv = "ETH_INDEX_CONFIRMATIONS"
+	finalityDepthEnv = "ETH_INDEX_FINALITY_DEPTH"
+	defaultHTTPAddr  = ":8080"
 )
 
 // registry holds the built-in defaults for known chains. RPCURL is left
@@ -134,6 +143,23 @@ func Load(name string) (Chain, error) {
 			return Chain{}, fmt.Errorf("config: %s must be > 0", maxLagEnv)
 		}
 		c.MaxLag = lag
+	}
+	if raw := strings.TrimSpace(os.Getenv(confirmationsEnv)); raw != "" {
+		confirmations, parseErr := strconv.ParseUint(raw, 10, 64)
+		if parseErr != nil {
+			return Chain{}, fmt.Errorf("config: parse %s: %w", confirmationsEnv, parseErr)
+		}
+		c.Confirmations = confirmations
+	}
+	if raw := strings.TrimSpace(os.Getenv(finalityDepthEnv)); raw != "" {
+		depth, parseErr := strconv.ParseUint(raw, 10, 64)
+		if parseErr != nil {
+			return Chain{}, fmt.Errorf("config: parse %s: %w", finalityDepthEnv, parseErr)
+		}
+		if depth == 0 {
+			return Chain{}, fmt.Errorf("config: %s must be > 0", finalityDepthEnv)
+		}
+		c.FinalityDepth = depth
 	}
 	return c, nil
 }

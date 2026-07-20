@@ -11,18 +11,24 @@ import (
 	ethmodel "github.com/gouthamphegde/eth-index-client/internal/eth"
 )
 
-// InsertBlock writes one block row. Reprocessing is a no-op via ON CONFLICT.
+// InsertBlock writes one block row, upserting on (chain_id, block_number).
 //
-// DO NOTHING (rather than DO UPDATE) is intentional: the indexer only processes
-// blocks past FinalityDepth, so a different hash at the same height is out of
-// scope. Crash reprocessing rewrites the same finalized content.
+// DO UPDATE (rather than DO NOTHING) is required now that the indexer follows
+// the tip: a reorg can replace the block at a height with a different hash, and
+// the row must reflect the canonical chain. Reprocessing the same content is
+// harmless (the row is rewritten with identical values).
 func InsertBlock(ctx context.Context, tx pgx.Tx, b ethmodel.Block) error {
 	const q = `
 INSERT INTO evm_client.blocks (
     chain_id, block_number, block_hash, parent_hash,
     block_time, block_state, block_processing_status
 ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (chain_id, block_number) DO NOTHING`
+ON CONFLICT (chain_id, block_number) DO UPDATE SET
+    block_hash = EXCLUDED.block_hash,
+    parent_hash = EXCLUDED.parent_hash,
+    block_time = EXCLUDED.block_time,
+    block_state = EXCLUDED.block_state,
+    block_processing_status = EXCLUDED.block_processing_status`
 
 	_, err := tx.Exec(ctx, q,
 		b.ChainID,
@@ -42,9 +48,10 @@ ON CONFLICT (chain_id, block_number) DO NOTHING`
 // InsertTransactions batch-inserts flattened transfer rows.
 // Empty slices are a no-op so blocks with no matched rows still succeed.
 //
-// Rows are keyed by deterministic ref_id; ON CONFLICT DO NOTHING makes
-// reprocessing safe. There is no cleanup path for orphaned rows after a reorg
-// because the indexer only writes finalized blocks (see InsertBlock).
+// Rows are keyed by deterministic ref_id. ON CONFLICT updates mutable location
+// columns (block_hash, block_height) so a partial failure between reorg delete
+// and replay cannot leave a row pointing at an orphaned block. Orphaned rows
+// after a reorg are normally cleaned up by DeleteBlocksAbove (by block_height).
 func InsertTransactions(ctx context.Context, tx pgx.Tx, rows []ethmodel.Transaction) error {
 	if len(rows) == 0 {
 		return nil
@@ -55,7 +62,16 @@ INSERT INTO evm_client.transactions (
     ref_id, tx_hash, from_address, to_address,
     amount, fee, token, block_hash, block_height, chain_id
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-ON CONFLICT (ref_id) DO NOTHING`
+ON CONFLICT (ref_id) DO UPDATE SET
+    tx_hash = EXCLUDED.tx_hash,
+    from_address = EXCLUDED.from_address,
+    to_address = EXCLUDED.to_address,
+    amount = EXCLUDED.amount,
+    fee = EXCLUDED.fee,
+    token = EXCLUDED.token,
+    block_hash = EXCLUDED.block_hash,
+    block_height = EXCLUDED.block_height,
+    chain_id = EXCLUDED.chain_id`
 
 	batch := &pgx.Batch{}
 	for _, row := range rows {

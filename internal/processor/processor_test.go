@@ -52,7 +52,7 @@ func TestProcessorProcess(t *testing.T) {
 	if got.Block.Number != 100 || got.Block.ChainID != 1 {
 		t.Fatalf("Block = %+v, want number 100 chain 1", got.Block)
 	}
-	if got.Block.State != ethmodel.BlockStateFinalized || got.Block.ProcessingStatus != ethmodel.BlockProcessingPending {
+	if got.Block.State != ethmodel.BlockStateUnfinalized || got.Block.ProcessingStatus != ethmodel.BlockProcessingPending {
 		t.Fatalf("Block status = %s/%s", got.Block.State, got.Block.ProcessingStatus)
 	}
 	if len(got.Transactions) != 1 {

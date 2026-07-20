@@ -77,6 +77,7 @@ func run(logger *slog.Logger) error {
 		"chain", cfg.Name,
 		"chain_id", cfg.ChainID,
 		"finality_depth", cfg.FinalityDepth,
+		"confirmations", cfg.Confirmations,
 		"block_time", cfg.BlockTime,
 		"max_lag", cfg.MaxLag,
 		"tracing", cfg.TraceEnabled,
@@ -100,8 +101,9 @@ func run(logger *slog.Logger) error {
 	defer pool.Close()
 	logger.InfoContext(ctx, "Postgres pool ready")
 
-	// InsertBlock's ON CONFLICT target requires migration 0004's unique key.
-	const minSchemaVersion uint = 4
+	// Reorg deletes/finality scans use migration 0005's transactions index;
+	// InsertBlock's upsert requires migration 0004's unique key.
+	const minSchemaVersion uint = 5
 	schemaVersion, dirty, err := store.MigrateVersion(dsn)
 	if err != nil {
 		return fmt.Errorf("check schema version: %w", err)
@@ -133,9 +135,11 @@ func run(logger *slog.Logger) error {
 		blockProcessor,
 		handler.NewPostgres(pool, logger),
 		store.NewBlockProgress(pool, client.ChainID()),
+		store.NewChainState(pool, client.ChainID()),
 		blockindexer.Options{
 			Interval:         cfg.BlockTime,
 			FinalityDepth:    cfg.FinalityDepth,
+			Confirmations:    cfg.Confirmations,
 			MaxBlocksPerTick: 25,
 			MaxLag:           cfg.MaxLag,
 			StartBlock:       cfg.StartBlock,
