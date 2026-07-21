@@ -123,6 +123,13 @@ curl -s localhost:8080/healthz
 curl -s localhost:8080/readyz
 ```
 
+## CLI
+
+```sh
+./bin/indexer version   # print binary version (from git describe at build time)
+./bin/indexer chains    # list registered chains: "<name> <chainID>" per line
+```
+
 ## VPS Deployment
 
 For a VPS, prefer a service manager owned env file over manually exporting
