@@ -123,18 +123,54 @@ curl -s localhost:8080/healthz
 curl -s localhost:8080/readyz
 ```
 
+## CLI
+
+```sh
+./bin/indexer version   # print binary version (from git describe at build time)
+./bin/indexer chains    # list registered chains: "<name> <chainID>" per line
+```
+
 ## VPS Deployment
 
-- **One-time VPS setup** (SSH, Docker Postgres, systemd, env) then **manual
-  install** from GitHub Release assets:
-  [`docs/OVH_VPS_DEPLOY.md`](docs/OVH_VPS_DEPLOY.md)
-- **Tag → GitHub Release binaries** (linux/amd64 + arm64):
-  [`docs/RELEASE_PIPELINE.md`](docs/RELEASE_PIPELINE.md)
+For a VPS, prefer a service manager owned env file over manually exporting
+variables in a shell. A typical systemd setup looks like this:
 
-Secrets stay in `/etc/eth-index-client/indexer.env` on the VPS. Each release:
-download the asset → install to `/opt/eth-index-client/bin/indexer` →
-`migrate up` → `systemctl restart eth-index-client` (full commands in the OVH
-doc §11).
+```ini
+# /etc/eth-index-client/indexer.env
+ETH_INDEX_RPC_URL_ETHEREUM=https://your-node.example/v3/your-key
+DATABASE_URL=postgres://user:password@127.0.0.1:5432/evm_client?sslmode=disable&search_path=evm_client,public
+ETH_INDEX_HTTP_ADDR=:8080
+# Optional: ETH_INDEX_MAX_LAG=100
+# Optional: ETH_INDEX_START_BLOCK=...
+```
+
+```ini
+# /etc/systemd/system/eth-index-client.service
+[Unit]
+Description=Ethereum index client
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=eth-index
+WorkingDirectory=/opt/eth-index-client
+EnvironmentFile=/etc/eth-index-client/indexer.env
+ExecStart=/opt/eth-index-client/bin/indexer
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run migrations once during deploy:
+
+```sh
+sudo systemctl daemon-reload
+sudo -u eth-index env ETH_INDEX_ENV_FILE=/etc/eth-index-client/indexer.env /opt/eth-index-client/bin/indexer migrate up
+sudo systemctl enable --now eth-index-client
+```
 
 Keep `/etc/eth-index-client/indexer.env` readable only by root and the service
 user because RPC URLs and database URLs usually contain secrets.

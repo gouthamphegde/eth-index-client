@@ -7,6 +7,8 @@
 //	indexer migrate up       # apply all pending migrations
 //	indexer migrate down     # roll back exactly one migration
 //	indexer migrate version  # print current schema version
+//	indexer version          # print binary version
+//	indexer chains           # list registered chains and chain IDs
 package main
 
 import (
