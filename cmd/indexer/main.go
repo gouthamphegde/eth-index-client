@@ -53,6 +53,10 @@ func main() {
 		err = run(logger)
 	case args[0] == "migrate":
 		err = runMigrate(args[1:])
+	case args[0] == "version":
+		err = runVersion()
+	case args[0] == "chains":
+		err = runChains()
 	default:
 		err = fmt.Errorf("unknown command %q", args[0])
 	}
@@ -61,6 +65,17 @@ func main() {
 		logger.Error("indexer stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+func runChains() error {
+	for _, name := range config.Chains() {
+		chain, err := config.Lookup(name)
+		if err != nil {
+			return fmt.Errorf("lookup chain %s: %w", name, err)
+		}
+		fmt.Printf("%s %d\n", name, chain.ChainID)
+	}
+	return nil
 }
 
 func run(logger *slog.Logger) error {
@@ -231,4 +246,9 @@ func runMigrate(args []string) error {
 	default:
 		return fmt.Errorf("migrate: unknown subcommand %q (want: up, down, version)", args[0])
 	}
+}
+
+func runVersion() error {
+	fmt.Println(version)
+	return nil
 }
