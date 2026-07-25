@@ -45,8 +45,8 @@ ON CONFLICT (chain_id, block_number) DO UPDATE SET
 	return nil
 }
 
-// InsertTransactions batch-inserts flattened transfer rows.
-// Empty slices are a no-op so blocks with no matched rows still succeed.
+// InsertTransactions batch-inserts logical transfer rows.
+// Empty slices are a no-op so blocks with no matched value movements still succeed.
 //
 // Rows are keyed by deterministic ref_id. ON CONFLICT updates mutable location
 // columns (block_hash, block_height) so a partial failure between reorg delete

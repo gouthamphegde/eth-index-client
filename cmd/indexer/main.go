@@ -141,7 +141,7 @@ func run(logger *slog.Logger) error {
 		tokenAddrs[i] = tok.Address
 	}
 	if len(tokens) == 0 {
-		logger.WarnContext(ctx, "token registry empty; only native ETH transfers will be flattened")
+		logger.WarnContext(ctx, "token registry empty; only native ETH value movements will be flattened")
 	} else {
 		logger.InfoContext(ctx, "loaded token registry", "tokens", len(tokens))
 	}

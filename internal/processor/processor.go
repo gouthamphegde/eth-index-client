@@ -30,8 +30,9 @@ type Processor struct {
 }
 
 // New creates a Processor for the given chain.
-// tokens lists contract addresses whose Transfer logs are flattened into transactions;
-// native ETH transfers are always included. An empty list means only native rows.
+// tokens lists contract addresses whose Transfer logs are flattened into logical
+// transaction rows. Native ETH is included only when a successful tx has value > 0.
+// An empty list means only native value movements are emitted.
 func New(fetcher blockFetcher, chainID uint64, tokens []common.Address) *Processor {
 	set := make(map[common.Address]struct{}, len(tokens))
 	for _, addr := range tokens {
@@ -80,43 +81,43 @@ func (p *Processor) Process(ctx context.Context, n uint64) (*ethmodel.EnrichedBl
 }
 
 func (p *Processor) flatten(tx *types.Transaction, receipt *types.Receipt, blockHash common.Hash, blockHeight uint64) ([]ethmodel.Transaction, error) {
-	// Prefer the processor's known chain ID: some txs report chainID 0/nil and
-	// LatestSignerForChainID panics on a non-nil zero value.
-	chainID := tx.ChainId()
-	if chainID == nil || chainID.Sign() <= 0 {
-		chainID = new(big.Int).SetUint64(p.chainID)
-	}
-	from, err := types.Sender(types.LatestSignerForChainID(chainID), tx)
-	if err != nil {
-		return nil, fmt.Errorf("recover sender: %w", err)
-	}
 	txHash := tx.Hash()
 	txFee := fee(tx, receipt)
 
-	to := tx.To()
-	if to == nil && receipt.ContractAddress != (common.Address{}) {
-		created := receipt.ContractAddress
-		to = &created
-	}
-	amount := big.NewInt(0)
-	if receipt.Status == types.ReceiptStatusSuccessful && tx.Value().Sign() > 0 {
-		amount = new(big.Int).Set(tx.Value())
-	}
-
 	transfers := decode.Transfers(receipt)
 	rows := make([]ethmodel.Transaction, 0, 1+len(transfers))
-	rows = append(rows, ethmodel.Transaction{
-		RefID:       refID(p.chainID, txHash, -1, 0),
-		TxHash:      txHash,
-		From:        from,
-		To:          to,
-		Amount:      amount,
-		Fee:         new(big.Int).Set(txFee),
-		Token:       common.Address{},
-		BlockHash:   blockHash,
-		BlockHeight: blockHeight,
-		ChainID:     p.chainID,
-	})
+	// Native row only for a successful non-zero ETH transfer; fee is copied
+	// onto every logical row and must be deduplicated by (chain_id, tx_hash)
+	// before summing.
+	if receipt.Status == types.ReceiptStatusSuccessful && tx.Value().Sign() > 0 {
+		// Prefer the processor's known chain ID: some txs report chainID 0/nil and
+		// LatestSignerForChainID panics on a non-nil zero value.
+		chainID := tx.ChainId()
+		if chainID == nil || chainID.Sign() <= 0 {
+			chainID = new(big.Int).SetUint64(p.chainID)
+		}
+		from, err := types.Sender(types.LatestSignerForChainID(chainID), tx)
+		if err != nil {
+			return nil, fmt.Errorf("recover sender: %w", err)
+		}
+		to := tx.To()
+		if to == nil && receipt.ContractAddress != (common.Address{}) {
+			created := receipt.ContractAddress
+			to = &created
+		}
+		rows = append(rows, ethmodel.Transaction{
+			RefID:       refID(p.chainID, txHash, -1, 0),
+			TxHash:      txHash,
+			From:        from,
+			To:          to,
+			Amount:      new(big.Int).Set(tx.Value()),
+			Fee:         new(big.Int).Set(txFee),
+			Token:       common.Address{},
+			BlockHash:   blockHash,
+			BlockHeight: blockHeight,
+			ChainID:     p.chainID,
+		})
+	}
 
 	ordinals := map[int64]int{}
 	for _, transfer := range transfers {
@@ -142,8 +143,8 @@ func (p *Processor) flatten(tx *types.Transaction, receipt *types.Receipt, block
 	return rows, nil
 }
 
-// refID is a deterministic UUIDv5 for one flattened row.
-// logIndex = -1 marks the primary/native row (no originating log).
+// refID is a deterministic UUIDv5 for one logical transaction row.
+// logIndex = -1 marks a native ETH value movement (no originating log).
 func refID(chainID uint64, txHash common.Hash, logIndex int64, ordinal int) uuid.UUID {
 	name := fmt.Sprintf("%d:%s:%d:%d", chainID, txHash.Hex(), logIndex, ordinal)
 	return uuid.NewSHA1(refNamespace, []byte(name))
