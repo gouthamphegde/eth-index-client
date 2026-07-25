@@ -11,7 +11,7 @@ import (
 	"github.com/gouthamphegde/eth-index-client/internal/store"
 )
 
-// Postgres persists enriched blocks and their flattened transactions.
+// Postgres persists enriched blocks and their logical transaction rows.
 type Postgres struct {
 	pool   *pgxpool.Pool
 	logger *slog.Logger

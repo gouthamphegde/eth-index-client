@@ -7,6 +7,20 @@ Real-time Ethereum blockchain indexer.
 - Go 1.25+
 - Postgres (required at runtime for block/transaction persistence and resume)
 
+## Data model
+
+`evm_client.transactions` stores **logical value movements**, not raw on-chain
+transactions. Each row is either:
+
+- a native ETH transfer (`token` is the zero address) when a successful
+  transaction has `value > 0`, or
+- a registered-token transfer decoded from receipt logs.
+
+A token call with zero ETH therefore stores only its token row(s). Transactions
+with no recognized value movement store nothing. When one on-chain transaction
+yields multiple rows, each copies the full gas fee; sum fees only after
+deduplicating by `(chain_id, tx_hash)`.
+
 ## Configuration
 
 The indexer reads configuration from the process environment and also loads a

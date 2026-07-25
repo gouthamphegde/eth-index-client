@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `evm_client.transactions` stores logical value movements only: a native row is
+  emitted when a successful transaction has `value > 0`, and registered token
+  `Transfer` logs become additional rows. Zero-ETH calls with no matched token
+  transfers produce no rows. `fee` is the full on-chain fee copied onto every
+  row for a `tx_hash` and must be deduplicated before aggregation.
+
 ### Added
 
 - Persist enriched blocks and flattened transfer rows to Postgres

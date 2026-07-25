@@ -87,7 +87,6 @@ func TestProcessorFlattensERC20TransferIntoTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	signer := crypto.PubkeyToAddress(key.PublicKey)
 	token := common.HexToAddress("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48") // USDC
 	tokenFrom := common.HexToAddress("0x1000000000000000000000000000000000000001")
 	tokenTo := common.HexToAddress("0x2000000000000000000000000000000000000002")
@@ -123,26 +122,16 @@ func TestProcessorFlattensERC20TransferIntoTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
-	if len(got.Transactions) != 2 {
-		t.Fatalf("Transactions count = %d, want 2 (primary + erc20)", len(got.Transactions))
+	if len(got.Transactions) != 1 {
+		t.Fatalf("Transactions count = %d, want 1 (token only; zero ETH skipped)", len(got.Transactions))
 	}
 
-	primary, tokenRow := got.Transactions[0], got.Transactions[1]
+	tokenRow := got.Transactions[0]
 	wantFee := big.NewInt(130_000) // 65000 gas * 2 wei
+	wantTokenID := refID(1, tx.Hash(), 0, 0)
 
-	t.Logf("primary: tx=%s from=%s to=%s amount=%s fee=%s token=%s",
-		primary.TxHash.Hex(), primary.From.Hex(), primary.To.Hex(), primary.Amount, primary.Fee, primary.Token.Hex())
-	t.Logf("token:   tx=%s from=%s to=%s amount=%s fee=%s token=%s",
-		tokenRow.TxHash.Hex(), tokenRow.From.Hex(), tokenRow.To.Hex(), tokenRow.Amount, tokenRow.Fee, tokenRow.Token.Hex())
-
-	if primary.From != signer || primary.Token != (common.Address{}) || primary.Amount.Sign() != 0 {
-		t.Fatalf("primary row = from=%s token=%s amount=%s", primary.From, primary.Token, primary.Amount)
-	}
-	if primary.Fee.Cmp(wantFee) != 0 {
-		t.Fatalf("primary fee = %s, want %s", primary.Fee, wantFee)
-	}
-	if tokenRow.TxHash != primary.TxHash {
-		t.Fatalf("token tx_hash = %s, want same as primary %s", tokenRow.TxHash, primary.TxHash)
+	if tokenRow.TxHash != tx.Hash() {
+		t.Fatalf("token tx_hash = %s, want %s", tokenRow.TxHash, tx.Hash())
 	}
 	if tokenRow.From != tokenFrom || tokenRow.To == nil || *tokenRow.To != tokenTo {
 		t.Fatalf("token from/to = %s/%v, want %s/%s", tokenRow.From, tokenRow.To, tokenFrom, tokenTo)
@@ -154,15 +143,7 @@ func TestProcessorFlattensERC20TransferIntoTransaction(t *testing.T) {
 		t.Fatalf("token amount = %s, want 1500000", tokenRow.Amount)
 	}
 	if tokenRow.Fee.Cmp(wantFee) != 0 {
-		t.Fatalf("token fee = %s, want same as primary %s", tokenRow.Fee, wantFee)
-	}
-	if tokenRow.RefID == primary.RefID {
-		t.Fatal("token RefID must differ from primary RefID")
-	}
-	wantPrimaryID := refID(1, tx.Hash(), -1, 0)
-	wantTokenID := refID(1, tx.Hash(), 0, 0)
-	if primary.RefID != wantPrimaryID {
-		t.Fatalf("primary RefID = %s, want %s", primary.RefID, wantPrimaryID)
+		t.Fatalf("token fee = %s, want %s", tokenRow.Fee, wantFee)
 	}
 	if tokenRow.RefID != wantTokenID {
 		t.Fatalf("token RefID = %s, want %s", tokenRow.RefID, wantTokenID)
@@ -267,20 +248,22 @@ func TestProcessorDistinctRefIDsForMultipleERC20Logs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
-	if len(got.Transactions) != 3 {
-		t.Fatalf("Transactions count = %d, want 3 (primary + 2 erc20)", len(got.Transactions))
+	if len(got.Transactions) != 2 {
+		t.Fatalf("Transactions count = %d, want 2 (2 erc20; zero ETH skipped)", len(got.Transactions))
 	}
 
-	primary, first, second := got.Transactions[0], got.Transactions[1], got.Transactions[2]
-	wantPrimary := refID(1, tx.Hash(), -1, 0)
+	first, second := got.Transactions[0], got.Transactions[1]
 	wantFirst := refID(1, tx.Hash(), 3, 0)
 	wantSecond := refID(1, tx.Hash(), 7, 0)
-	if primary.RefID != wantPrimary || first.RefID != wantFirst || second.RefID != wantSecond {
-		t.Fatalf("RefIDs = %s/%s/%s, want %s/%s/%s",
-			primary.RefID, first.RefID, second.RefID, wantPrimary, wantFirst, wantSecond)
+	if first.RefID != wantFirst || second.RefID != wantSecond {
+		t.Fatalf("RefIDs = %s/%s, want %s/%s", first.RefID, second.RefID, wantFirst, wantSecond)
 	}
 	if first.RefID == second.RefID {
 		t.Fatal("token rows with distinct LogIndex must have distinct RefIDs")
+	}
+	wantFee := big.NewInt(200_000) // 100000 gas * 2 wei
+	if first.Fee.Cmp(wantFee) != 0 || second.Fee.Cmp(wantFee) != 0 {
+		t.Fatalf("fees = %s/%s, want both %s (duplicated per logical row)", first.Fee, second.Fee, wantFee)
 	}
 }
 
@@ -324,11 +307,11 @@ func TestProcessorTransferBatchDistinctOrdinals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
-	if len(got.Transactions) != 3 {
-		t.Fatalf("Transactions count = %d, want 3 (primary + 2 batch transfers)", len(got.Transactions))
+	if len(got.Transactions) != 2 {
+		t.Fatalf("Transactions count = %d, want 2 (2 batch transfers; zero ETH skipped)", len(got.Transactions))
 	}
 
-	first, second := got.Transactions[1], got.Transactions[2]
+	first, second := got.Transactions[0], got.Transactions[1]
 	wantFirst := refID(1, tx.Hash(), 9, 0)
 	wantSecond := refID(1, tx.Hash(), 9, 1)
 	if first.RefID != wantFirst || second.RefID != wantSecond {
@@ -382,25 +365,141 @@ func TestProcessorFiltersUnregisteredTokenTransfers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Process: %v", err)
 	}
-	if len(got.Transactions) != 2 {
-		t.Fatalf("Transactions count = %d, want 2 (primary + registered usdc only)", len(got.Transactions))
+	if len(got.Transactions) != 1 {
+		t.Fatalf("Transactions count = %d, want 1 (registered usdc only)", len(got.Transactions))
 	}
-	if got.Transactions[0].Token != (common.Address{}) {
-		t.Fatalf("primary Token = %s, want zero", got.Transactions[0].Token)
+	if got.Transactions[0].Token != usdc {
+		t.Fatalf("token row Token = %s, want USDC %s", got.Transactions[0].Token, usdc)
 	}
-	if got.Transactions[1].Token != usdc {
-		t.Fatalf("token row Token = %s, want USDC %s", got.Transactions[1].Token, usdc)
-	}
-	if got.Transactions[1].Amount.Cmp(big.NewInt(1_500_000)) != 0 {
-		t.Fatalf("token amount = %s, want 1500000", got.Transactions[1].Amount)
+	if got.Transactions[0].Amount.Cmp(big.NewInt(1_500_000)) != 0 {
+		t.Fatalf("token amount = %s, want 1500000", got.Transactions[0].Amount)
 	}
 
 	empty, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1, nil).Process(context.Background(), 500)
 	if err != nil {
 		t.Fatalf("Process empty registry: %v", err)
 	}
-	if len(empty.Transactions) != 1 {
-		t.Fatalf("empty registry Transactions count = %d, want 1 (native only)", len(empty.Transactions))
+	if len(empty.Transactions) != 0 {
+		t.Fatalf("empty registry Transactions count = %d, want 0 (zero ETH, no registered tokens)", len(empty.Transactions))
+	}
+}
+
+func TestProcessorMixedNativeAndToken(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	signer := crypto.PubkeyToAddress(key.PublicKey)
+	token := common.HexToAddress("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48")
+	tokenFrom := common.HexToAddress("0x1000000000000000000000000000000000000001")
+	tokenTo := common.HexToAddress("0x2000000000000000000000000000000000000002")
+	contract := common.HexToAddress("0x3000000000000000000000000000000000000003")
+
+	unsigned := types.NewTx(&types.LegacyTx{
+		Nonce: 1, To: &contract, Value: big.NewInt(7), Gas: 80_000, GasPrice: big.NewInt(2),
+	})
+	tx, err := types.SignTx(unsigned, types.LatestSignerForChainID(big.NewInt(1)), key)
+	if err != nil {
+		t.Fatalf("SignTx: %v", err)
+	}
+	transferTopic := crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)"))
+	receipt := &types.Receipt{
+		Type: tx.Type(), Status: types.ReceiptStatusSuccessful,
+		CumulativeGasUsed: 80_000, GasUsed: 80_000, TxHash: tx.Hash(),
+		EffectiveGasPrice: big.NewInt(2),
+		Logs: []*types.Log{{
+			Address: token, TxHash: tx.Hash(), Index: 0,
+			Topics: []common.Hash{
+				transferTopic,
+				common.BytesToHash(tokenFrom.Bytes()),
+				common.BytesToHash(tokenTo.Bytes()),
+			},
+			Data: common.LeftPadBytes(big.NewInt(42).Bytes(), 32),
+		}},
+	}
+	header := &types.Header{Number: big.NewInt(600), Time: 1_700_000_500, GasLimit: 30_000_000}
+	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
+
+	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1, []common.Address{token}).Process(context.Background(), 600)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(got.Transactions) != 2 {
+		t.Fatalf("Transactions count = %d, want 2 (native + token)", len(got.Transactions))
+	}
+	native, tokenRow := got.Transactions[0], got.Transactions[1]
+	wantFee := big.NewInt(160_000) // 80000 * 2
+	if native.From != signer || native.Token != (common.Address{}) || native.Amount.Cmp(big.NewInt(7)) != 0 {
+		t.Fatalf("native row = from=%s token=%s amount=%s", native.From, native.Token, native.Amount)
+	}
+	if native.RefID != refID(1, tx.Hash(), -1, 0) {
+		t.Fatalf("native RefID = %s, want logIndex -1", native.RefID)
+	}
+	if tokenRow.Token != token || tokenRow.Amount.Cmp(big.NewInt(42)) != 0 {
+		t.Fatalf("token row = token=%s amount=%s", tokenRow.Token, tokenRow.Amount)
+	}
+	if native.Fee.Cmp(wantFee) != 0 || tokenRow.Fee.Cmp(wantFee) != 0 {
+		t.Fatalf("fees = %s/%s, want both %s", native.Fee, tokenRow.Fee, wantFee)
+	}
+}
+
+func TestProcessorSkipsZeroValueWithoutTransfers(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	contract := common.HexToAddress("0x3000000000000000000000000000000000000003")
+	unsigned := types.NewTx(&types.LegacyTx{
+		Nonce: 1, To: &contract, Value: big.NewInt(0), Gas: 21_000, GasPrice: big.NewInt(1),
+	})
+	tx, err := types.SignTx(unsigned, types.LatestSignerForChainID(big.NewInt(1)), key)
+	if err != nil {
+		t.Fatalf("SignTx: %v", err)
+	}
+	receipt := &types.Receipt{
+		Type: tx.Type(), Status: types.ReceiptStatusSuccessful,
+		CumulativeGasUsed: 21_000, GasUsed: 21_000, TxHash: tx.Hash(),
+		EffectiveGasPrice: big.NewInt(1),
+	}
+	header := &types.Header{Number: big.NewInt(700), Time: 1_700_000_600, GasLimit: 30_000_000}
+	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
+
+	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1, nil).Process(context.Background(), 700)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(got.Transactions) != 0 {
+		t.Fatalf("Transactions count = %d, want 0", len(got.Transactions))
+	}
+}
+
+func TestProcessorSkipsFailedNativeTransfer(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	to := common.HexToAddress("0x2000000000000000000000000000000000000002")
+	unsigned := types.NewTx(&types.LegacyTx{
+		Nonce: 1, To: &to, Value: big.NewInt(10), Gas: 21_000, GasPrice: big.NewInt(1),
+	})
+	tx, err := types.SignTx(unsigned, types.LatestSignerForChainID(big.NewInt(1)), key)
+	if err != nil {
+		t.Fatalf("SignTx: %v", err)
+	}
+	receipt := &types.Receipt{
+		Type: tx.Type(), Status: types.ReceiptStatusFailed,
+		CumulativeGasUsed: 21_000, GasUsed: 21_000, TxHash: tx.Hash(),
+		EffectiveGasPrice: big.NewInt(1),
+	}
+	header := &types.Header{Number: big.NewInt(800), Time: 1_700_000_700, GasLimit: 30_000_000}
+	block := types.NewBlockWithHeader(header).WithBody(types.Body{Transactions: []*types.Transaction{tx}})
+
+	got, err := New(fakeFetcher{block: block, receipts: []*types.Receipt{receipt}}, 1, nil).Process(context.Background(), 800)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(got.Transactions) != 0 {
+		t.Fatalf("Transactions count = %d, want 0 (failed receipt)", len(got.Transactions))
 	}
 }
 

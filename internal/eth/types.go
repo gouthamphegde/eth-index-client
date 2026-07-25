@@ -41,7 +41,9 @@ type Block struct {
 	ProcessingStatus string
 }
 
-// Transaction is one flattened value movement (native or token) within a block.
+// Transaction is one logical value movement (native or token) within a block.
+// Fee is the full on-chain transaction fee copied onto every row derived from
+// the same tx_hash; sum fees only after deduplicating by (chain_id, tx_hash).
 type Transaction struct {
 	RefID       uuid.UUID
 	TxHash      common.Hash
@@ -55,7 +57,7 @@ type Transaction struct {
 	ChainID     uint64
 }
 
-// EnrichedBlock combines block metadata with its flattened transactions.
+// EnrichedBlock combines block metadata with its logical transaction rows.
 type EnrichedBlock struct {
 	Block        Block
 	Transactions []Transaction
