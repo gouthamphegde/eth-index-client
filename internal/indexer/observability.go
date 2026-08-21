@@ -48,6 +48,7 @@ func newObservability(chainName string, chainID uint64) (observability, error) {
 	tickDuration, err := meter.Float64Histogram("eth_indexer.tick.duration",
 		metric.WithDescription("Indexer polling tick duration."),
 		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60),
 	)
 	if err != nil {
 		return observability{}, err
@@ -90,6 +91,7 @@ func newObservability(chainName string, chainID uint64) (observability, error) {
 	blockDuration, err := meter.Float64Histogram("eth_indexer.block.processing.duration",
 		metric.WithDescription("Block enrichment, reconciliation, and persistence duration."),
 		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30),
 	)
 	if err != nil {
 		return observability{}, err
@@ -118,6 +120,7 @@ func newObservability(chainName string, chainID uint64) (observability, error) {
 	reorgDepth, err := meter.Int64Histogram("eth_indexer.reorg.depth",
 		metric.WithDescription("Number of orphaned block heights in a chain reorganization."),
 		metric.WithUnit("{block}"),
+		metric.WithExplicitBucketBoundaries(1, 2, 3, 5, 8, 13, 21, 34, 55, 64),
 	)
 	if err != nil {
 		return observability{}, err
