@@ -74,6 +74,8 @@ type Options struct {
 	MaxLag     uint64
 	StartBlock *uint64
 	Logger     *slog.Logger
+	ChainName  string
+	ChainID    uint64
 }
 
 // Indexer polls the chain, follows the tip, and reconciles reorgs.
@@ -91,6 +93,7 @@ type Indexer struct {
 	bootstrap *uint64
 	ready     atomic.Bool
 	lastTick  atomic.Int64
+	telemetry observability
 }
 
 // New constructs a tip-following block indexer.
@@ -107,7 +110,19 @@ func New(head chainReader, processor blockProcessor, handler Handler, progress p
 	if options.Logger == nil {
 		options.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Indexer{head: head, processor: processor, handler: handler, progress: progress, state: state, options: options}, nil
+	telemetry, err := newObservability(options.ChainName, options.ChainID)
+	if err != nil {
+		return nil, fmt.Errorf("indexer: create telemetry instruments: %w", err)
+	}
+	return &Indexer{
+		head:      head,
+		processor: processor,
+		handler:   handler,
+		progress:  progress,
+		state:     state,
+		options:   options,
+		telemetry: telemetry,
+	}, nil
 }
 
 // Ready reports whether initialize has completed.
@@ -148,7 +163,12 @@ func (i *Indexer) Run(ctx context.Context) error {
 	}
 }
 
-func (i *Indexer) tick(ctx context.Context) error {
+func (i *Indexer) tick(ctx context.Context) (err error) {
+	ctx, span, started := i.telemetry.startTick(ctx)
+	defer func() {
+		i.telemetry.finishTick(ctx, span, started, err)
+	}()
+
 	tip, err := i.head.LatestBlockNumber(ctx)
 	if err != nil {
 		return fmt.Errorf("get latest block: %w", err)
@@ -172,6 +192,11 @@ func (i *Indexer) tick(ctx context.Context) error {
 	if err := i.finalize(ctx, tip); err != nil {
 		return err
 	}
+	lastIndexed := uint64(0)
+	if i.next > 0 {
+		lastIndexed = i.next - 1
+	}
+	i.telemetry.recordProgress(ctx, tip, lastIndexed)
 	i.lastTick.Store(time.Now().UnixNano())
 	return nil
 }
@@ -200,20 +225,27 @@ func (i *Indexer) processRange(ctx context.Context, tip, target uint64) error {
 			)
 			logged = true
 		}
-		block, err := i.processor.Process(ctx, i.next)
+		blockCtx, blockSpan, blockStarted := i.telemetry.startBlock(ctx, i.next)
+		block, err := i.processor.Process(blockCtx, i.next)
 		if err != nil {
+			i.telemetry.finishBlock(blockCtx, blockSpan, blockStarted, 0, false, err)
 			return err
 		}
-		reorged, err := i.reconcile(ctx, block)
+		reorged, err := i.reconcile(blockCtx, block)
 		if err != nil {
+			i.telemetry.finishBlock(blockCtx, blockSpan, blockStarted, len(block.Transactions), false, err)
 			return err
 		}
 		if reorged {
+			i.telemetry.finishBlock(blockCtx, blockSpan, blockStarted, len(block.Transactions), false, nil)
 			continue
 		}
-		if err := i.handler.HandleBlock(ctx, block); err != nil {
-			return fmt.Errorf("handle block %d: %w", i.next, err)
+		if err := i.handler.HandleBlock(blockCtx, block); err != nil {
+			err = fmt.Errorf("handle block %d: %w", i.next, err)
+			i.telemetry.finishBlock(blockCtx, blockSpan, blockStarted, len(block.Transactions), false, err)
+			return err
 		}
+		i.telemetry.finishBlock(blockCtx, blockSpan, blockStarted, len(block.Transactions), true, nil)
 		processed++
 		i.next++
 	}
@@ -278,6 +310,7 @@ func (i *Indexer) reconcile(ctx context.Context, block *ethmodel.EnrichedBlock) 
 		"fork_height", ancestor,
 		"old_max", n-1,
 	)
+	i.telemetry.recordReorg(ctx, n-1-ancestor)
 	if err := i.handler.HandleReorg(ctx, ev); err != nil {
 		return false, fmt.Errorf("handle reorg above %d: %w", ancestor, err)
 	}
@@ -326,6 +359,7 @@ func (i *Indexer) finalize(ctx context.Context, tip uint64) error {
 		return fmt.Errorf("mark finalized <= %d: %w", finalizedHeight, err)
 	}
 	if len(heights) > 0 {
+		i.telemetry.recordFinalized(ctx, len(heights))
 		i.options.Logger.InfoContext(ctx, "finalized blocks",
 			"finalized_height", finalizedHeight,
 			"count", len(heights),
