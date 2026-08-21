@@ -75,12 +75,13 @@ const DatabaseURLEnv = "DATABASE_URL"
 const HTTPAddrEnv = "ETH_INDEX_HTTP_ADDR"
 
 const (
-	traceEnabledEnv  = "ETH_INDEX_TRACE_ENABLED"
-	startBlockEnv    = "ETH_INDEX_START_BLOCK"
-	maxLagEnv        = "ETH_INDEX_MAX_LAG"
-	confirmationsEnv = "ETH_INDEX_CONFIRMATIONS"
-	finalityDepthEnv = "ETH_INDEX_FINALITY_DEPTH"
-	defaultHTTPAddr  = ":8080"
+	traceEnabledEnv         = "ETH_INDEX_TRACE_ENABLED"
+	observabilityEnabledEnv = "ETH_INDEX_OBSERVABILITY_ENABLED"
+	startBlockEnv           = "ETH_INDEX_START_BLOCK"
+	maxLagEnv               = "ETH_INDEX_MAX_LAG"
+	confirmationsEnv        = "ETH_INDEX_CONFIRMATIONS"
+	finalityDepthEnv        = "ETH_INDEX_FINALITY_DEPTH"
+	defaultHTTPAddr         = ":8080"
 )
 
 // registry holds the built-in defaults for known chains. RPCURL is left
@@ -179,6 +180,19 @@ func HTTPAddr() string {
 		return addr
 	}
 	return defaultHTTPAddr
+}
+
+// ObservabilityEnabled reports whether OTLP telemetry export is enabled.
+func ObservabilityEnabled() (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(observabilityEnabledEnv))
+	if raw == "" {
+		return false, nil
+	}
+	enabled, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("config: parse %s: %w", observabilityEnabledEnv, err)
+	}
+	return enabled, nil
 }
 
 // Chains returns the sorted names of every registered chain.

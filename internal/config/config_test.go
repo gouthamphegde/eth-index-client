@@ -215,6 +215,32 @@ func TestHTTPAddr(t *testing.T) {
 	})
 }
 
+func TestObservabilityEnabled(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    bool
+		wantErr bool
+	}{
+		{name: "disabled by default"},
+		{name: "enabled", value: "true", want: true},
+		{name: "explicitly disabled", value: "false"},
+		{name: "invalid", value: "sometimes", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(observabilityEnabledEnv, tc.value)
+			got, err := ObservabilityEnabled()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ObservabilityEnabled error = %v, wantErr %t", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Errorf("ObservabilityEnabled = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDatabaseURL(t *testing.T) {
 	t.Run("present", func(t *testing.T) {
 		t.Setenv(DatabaseURLEnv, " postgres://example ")

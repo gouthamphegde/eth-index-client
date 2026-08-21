@@ -44,6 +44,7 @@ $EDITOR .env
 | `ETH_INDEX_CONFIRMATIONS` | no | `0` | Blocks to stay behind the tip. `0` follows the live tip |
 | `ETH_INDEX_FINALITY_DEPTH` | no | `64` | Confirmations after which a block is marked finalized; also caps reorg rewind depth |
 | `ETH_INDEX_TRACE_ENABLED` | no | `false` | Reserved for call-trace enrichment |
+| `ETH_INDEX_OBSERVABILITY_ENABLED` | no | `false` | Export metrics, traces, and logs over OTLP/HTTP |
 
 The current built-in registry ships with **Ethereum mainnet** only. The RPC URL
 variable name follows the pattern `ETH_INDEX_RPC_URL_<UPPER(CHAIN)>`. Built-in
@@ -95,6 +96,61 @@ While the indexer runs it serves:
 - `GET /healthz` — liveness (always 200 while the process is up)
 - `GET /readyz` — readiness (Postgres ping, RPC tip fetch, indexer initialized,
   successful tick within `3 × BlockTime`)
+
+### Grafana Cloud observability
+
+The indexer can export OpenTelemetry metrics, traces, and logs directly to the
+Grafana Cloud OTLP gateway. Export is opt-in, so local development and existing
+deployments do not attempt network calls unless explicitly enabled.
+
+Create a Grafana Cloud access policy token with MetricsPublisher,
+TracesPublisher, and LogsPublisher scopes. Copy the OTLP endpoint and instance
+ID from **Connections → OpenTelemetry**, then set:
+
+```sh
+ETH_INDEX_OBSERVABILITY_ENABLED=true
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp-gateway-prod-<region>.grafana.net/otlp
+# base64 is the RFC 7617 value of "<instance-id>:<access-policy-token>"
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20$(printf '%s' '<instance-id>:<access-policy-token>' | base64 -w0)
+OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=production,service.instance.id=indexer-01
+```
+
+Keep the access policy token in a service-manager secret or protected env file,
+not in source control. The endpoint and header variables are standard
+OpenTelemetry settings. Logs continue to be written as JSON to stdout as well
+as being exported; do not also ingest the same stdout stream into Loki unless
+duplicate log entries are intentional.
+
+The exported resource is identified by `service.name=eth-index-client`,
+`service.version`, `eth.chain.name`, and `eth.chain.id`. Use
+`OTEL_RESOURCE_ATTRIBUTES` for deployment- and instance-specific dimensions.
+Application metrics include:
+
+| Metric | Purpose |
+|--------|---------|
+| `eth_indexer.chain.tip` | Latest height reported by the RPC node |
+| `eth_indexer.block.last_indexed` | Latest committed block |
+| `eth_indexer.block.lag` | Tip-to-indexed distance |
+| `eth_indexer.tick.count` / `eth_indexer.tick.duration` | Poll health and latency |
+| `eth_indexer.block.processed.count` / `eth_indexer.block.processing.duration` | Block throughput and latency |
+| `eth_indexer.transaction.processed.count` | Committed logical value movements |
+| `eth_indexer.block.finalized.count` | Finalization throughput |
+| `eth_indexer.reorg.count` / `eth_indexer.reorg.depth` | Reorganization frequency and depth |
+| `eth_indexer.error.count` | Tick failures classified as transient, chain gap, or deep reorg |
+
+Metrics use only bounded chain, status, and error-type dimensions. Block
+numbers, hashes, and transaction counts are attached to logs and traces instead
+of metric labels. Each tick creates an `indexer.tick` span and each attempted
+block creates an `indexer.process_block` child span. JSON stdout logs within
+those spans contain `trace_id` and `span_id`, and OTLP logs carry native trace
+correlation for one-click navigation in Grafana.
+
+Useful starting alerts are sustained `eth_indexer.block.lag` above the expected
+confirmation offset, any increase in `eth_indexer.error.count` with
+`error.type` of `chain_gap` or `deep_reorg`, and absence of
+`eth_indexer.tick.count` for three block intervals. Grafana's Prometheus
+translation replaces dots with underscores and adds the usual counter and
+histogram suffixes when writing PromQL.
 
 ## Database
 

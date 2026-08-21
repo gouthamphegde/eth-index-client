@@ -31,6 +31,7 @@ import (
 	blockindexer "github.com/gouthamphegde/eth-index-client/internal/indexer"
 	"github.com/gouthamphegde/eth-index-client/internal/processor"
 	"github.com/gouthamphegde/eth-index-client/internal/store"
+	"github.com/gouthamphegde/eth-index-client/internal/telemetry"
 )
 
 // version is set at link time via -ldflags "-X main.version=...".
@@ -41,15 +42,49 @@ var version = "v0.0.0-dev"
 const chainName = "ethereum"
 
 func main() {
+	os.Exit(realMain())
+}
+
+func realMain() int {
 	args := os.Args[1:]
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	if err := config.LoadStartupEnv(); err != nil {
 		logger.Error("load startup environment", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
-	var err error
+	observabilityEnabled, err := config.ObservabilityEnabled()
+	if err != nil {
+		logger.Error("load observability config", "error", err)
+		return 1
+	}
+	chain, err := config.Lookup(chainName)
+	if err != nil {
+		logger.Error("load telemetry resource config", "error", err)
+		return 1
+	}
+	logger, shutdownTelemetry, err := telemetry.Setup(context.Background(), telemetry.Config{
+		Enabled:        observabilityEnabled,
+		ServiceVersion: version,
+		ChainName:      chain.Name,
+		ChainID:        chain.ChainID,
+	})
+	if err != nil {
+		logger.Error("initialize telemetry", "error", err)
+		return 1
+	}
+	if observabilityEnabled {
+		logger.Info("OpenTelemetry export enabled")
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := shutdownTelemetry(ctx); err != nil {
+			logger.Error("shutdown telemetry", "error", err)
+		}
+	}()
+
 	switch {
 	case len(args) == 0:
 		err = run(logger)
@@ -65,8 +100,9 @@ func main() {
 
 	if err != nil {
 		logger.Error("indexer stopped", "error", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func runChains() error {
@@ -161,6 +197,8 @@ func run(logger *slog.Logger) error {
 			MaxLag:           cfg.MaxLag,
 			StartBlock:       cfg.StartBlock,
 			Logger:           logger,
+			ChainName:        cfg.Name,
+			ChainID:          cfg.ChainID,
 		},
 	)
 	if err != nil {
