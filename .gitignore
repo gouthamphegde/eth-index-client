@@ -22,5 +22,9 @@ coverage.html
 .env
 .env.*
 !.env.example
+
+# Local YAML overlay (defaults are embedded; see config.example.yml)
+config.yml
+
 # docs also for now
 docs/

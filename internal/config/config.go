@@ -1,13 +1,9 @@
-// Package config holds per-chain configuration for the indexer.
+// Package config loads indexer configuration from an embedded defaults YAML
+// file, an optional user YAML overlay, and ${VAR} placeholders resolved from
+// the process environment.
 //
-// The current implementation backs configuration with a small in-process
-// registry of known EVM chains. The RPC URL for each chain is intentionally
-// left empty in the registry and must be supplied via an environment variable
-// (see [Load]), so that no node endpoint is hard-coded into the binary.
-//
-// The exported surface is deliberately small. It is expected to grow into a
-// file- or database-backed loader without breaking callers: [Chain] is the
-// only value type, and [Lookup]/[Load] are the only entry points.
+// Secrets (RPC URLs, database DSNs) stay in the environment; the YAML only
+// references them via placeholders such as ${ETH_INDEX_RPC_URL_ETHEREUM}.
 package config
 
 import (
@@ -16,45 +12,39 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
+
+	_ "embed"
 )
+
+//go:embed defaults.yml
+var defaultsYAML []byte
+
+// Config is the fully resolved runtime configuration.
+type Config struct {
+	ActiveChain string
+	HTTPAddr    string
+	DatabaseURL string
+	chains      map[string]Chain
+}
 
 // Chain describes a single EVM chain the indexer can talk to.
 type Chain struct {
-	// Name is the short, lowercase identifier used to look the chain up
-	// (e.g. "ethereum"). It is also used to derive the env var that
-	// overrides RPCURL.
-	Name string
+	Name             string
+	ChainID          uint64
+	RPCURL           string
+	FinalityDepth    uint64
+	Confirmations    uint64
+	BlockTime        time.Duration
+	TraceEnabled     bool
+	StartBlock       *uint64
+	MaxLag           uint64
+	MaxBlocksPerTick uint64
 
-	// ChainID is the EIP-155 chain id (e.g. 1 for Ethereum mainnet).
-	ChainID uint64
-
-	// RPCURL is the JSON-RPC endpoint. Empty in the built-in registry;
-	// populated by [Load] from the per-chain env var.
-	RPCURL string
-
-	// FinalityDepth is the number of confirmations after which a block is
-	// treated as final by the indexer. It no longer gates what gets indexed
-	// (see Confirmations); it only marks blocks finalized and bounds how far
-	// a reorg may rewind.
-	FinalityDepth uint64
-
-	// Confirmations is how many blocks behind the chain tip the indexer stays
-	// while following the head. Zero means index the live tip with no delay;
-	// blocks written above the finality line are reorg-eligible.
-	Confirmations uint64
-
-	// BlockTime is the expected interval between blocks. Used as a hint
-	// for poll cadence; not a strict guarantee from the chain.
-	BlockTime time.Duration
-
-	TraceEnabled bool
-	StartBlock   *uint64
-	// MaxLag is the maximum tip-last gap allowed before starting fresh.
-	// Zero means "use the indexer default" (100).
-	MaxLag uint64
+	// rpcURLRaw is the pre-interpolation rpc_url value, kept for error messages
+	// when the resolved URL is empty.
+	rpcURLRaw string
 }
 
 // Sentinel errors returned by this package. Callers should use errors.Is.
@@ -63,125 +53,210 @@ var (
 	ErrMissingRPCURL = errors.New("missing rpc url")
 )
 
-// rpcURLEnvPrefix is the prefix for the per-chain env var that supplies the
-// JSON-RPC URL. The full var is rpcURLEnvPrefix + UPPER(Name), e.g.
-// ETH_INDEX_RPC_URL_ETHEREUM.
-const rpcURLEnvPrefix = "ETH_INDEX_RPC_URL_"
-
-// DatabaseURLEnv is the env var that supplies the Postgres DSN.
-const DatabaseURLEnv = "DATABASE_URL"
-
-// HTTPAddrEnv is the env var that supplies the health HTTP listen address.
-const HTTPAddrEnv = "ETH_INDEX_HTTP_ADDR"
-
 const (
-	traceEnabledEnv  = "ETH_INDEX_TRACE_ENABLED"
-	startBlockEnv    = "ETH_INDEX_START_BLOCK"
-	maxLagEnv        = "ETH_INDEX_MAX_LAG"
-	confirmationsEnv = "ETH_INDEX_CONFIRMATIONS"
-	finalityDepthEnv = "ETH_INDEX_FINALITY_DEPTH"
-	defaultHTTPAddr  = ":8080"
+	// ConfigFileEnv points at an explicit YAML config path. When set, the file
+	// must exist.
+	ConfigFileEnv = "ETH_INDEX_CONFIG_FILE"
+
+	// DefaultConfigFile is the local overlay loaded when ConfigFileEnv is unset
+	// and the file exists in the working directory.
+	DefaultConfigFile = "config.yml"
+
+	// DatabaseURLEnv is the env var referenced by the default database.url
+	// placeholder.
+	DatabaseURLEnv = "DATABASE_URL"
+
+	// HTTPAddrEnv is the env var referenced by the default http_addr placeholder.
+	HTTPAddrEnv = "ETH_INDEX_HTTP_ADDR"
 )
 
-// registry holds the built-in defaults for known chains. RPCURL is left
-// empty: callers must use Load (or set Chain.RPCURL themselves) to dial.
-var registry = map[string]Chain{
-	"ethereum": {
-		Name:          "ethereum",
-		ChainID:       1,
-		FinalityDepth: 64,
-		BlockTime:     12 * time.Second,
-	},
+// Load reads embedded defaults, merges an optional user YAML overlay, expands
+// ${VAR} placeholders from the environment, and validates the result.
+//
+// When path is empty, the overlay is taken from ETH_INDEX_CONFIG_FILE if set,
+// otherwise from ./config.yml when that file exists. Load does not require an
+// RPC URL or database DSN so migrate/chains subcommands can run without them.
+func Load(path string) (Config, error) {
+	base, err := parseYAML(defaultsYAML)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: defaults: %w", err)
+	}
+
+	overlayPath, required, err := resolveConfigPath(path)
+	if err != nil {
+		return Config{}, err
+	}
+	merged := base
+	if overlayPath != "" {
+		data, readErr := os.ReadFile(overlayPath)
+		if readErr != nil {
+			if required || !errors.Is(readErr, os.ErrNotExist) {
+				return Config{}, fmt.Errorf("config: read %s: %w", overlayPath, readErr)
+			}
+		} else {
+			over, parseErr := parseYAML(data)
+			if parseErr != nil {
+				return Config{}, fmt.Errorf("config: %s: %w", overlayPath, parseErr)
+			}
+			merged = merge(base, over)
+		}
+	}
+
+	rawRPC := snapshotRPCURLs(merged)
+	merged.interpolateStrings()
+	return merged.toConfig(rawRPC)
 }
 
-// Lookup returns a copy of the registered Chain with the given name.
-// It returns ErrUnknownChain wrapped with the requested name if no such
-// chain is registered.
-func Lookup(name string) (Chain, error) {
-	c, ok := registry[name]
+func resolveConfigPath(path string) (resolved string, required bool, err error) {
+	if strings.TrimSpace(path) != "" {
+		return path, true, nil
+	}
+	if env := strings.TrimSpace(os.Getenv(ConfigFileEnv)); env != "" {
+		return env, true, nil
+	}
+	if _, statErr := os.Stat(DefaultConfigFile); statErr == nil {
+		return DefaultConfigFile, false, nil
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", false, fmt.Errorf("config: stat %s: %w", DefaultConfigFile, statErr)
+	}
+	return "", false, nil
+}
+
+func snapshotRPCURLs(fc fileConfig) map[string]string {
+	out := make(map[string]string, len(fc.Chains))
+	for name, c := range fc.Chains {
+		if c.RPCURL != nil {
+			out[name] = *c.RPCURL
+		}
+	}
+	return out
+}
+
+func (fc fileConfig) toConfig(rawRPC map[string]string) (Config, error) {
+	if fc.ActiveChain == nil || strings.TrimSpace(*fc.ActiveChain) == "" {
+		return Config{}, fmt.Errorf("config: active_chain is required")
+	}
+	active := strings.TrimSpace(*fc.ActiveChain)
+
+	httpAddr := ":8080"
+	if fc.HTTPAddr != nil {
+		httpAddr = strings.TrimSpace(*fc.HTTPAddr)
+	}
+	if httpAddr == "" {
+		httpAddr = ":8080"
+	}
+
+	var databaseURL string
+	if fc.Database != nil && fc.Database.URL != nil {
+		databaseURL = strings.TrimSpace(*fc.Database.URL)
+	}
+
+	if len(fc.Chains) == 0 {
+		return Config{}, fmt.Errorf("config: chains is required")
+	}
+
+	chains := make(map[string]Chain, len(fc.Chains))
+	for name, fcChain := range fc.Chains {
+		chain, err := fcChain.toChain(name, rawRPC[name])
+		if err != nil {
+			return Config{}, err
+		}
+		chains[name] = chain
+	}
+
+	if _, ok := chains[active]; !ok {
+		return Config{}, fmt.Errorf("config: active_chain %q: %w", active, ErrUnknownChain)
+	}
+
+	return Config{
+		ActiveChain: active,
+		HTTPAddr:    httpAddr,
+		DatabaseURL: databaseURL,
+		chains:      chains,
+	}, nil
+}
+
+func (fc fileChain) toChain(name, rpcURLRaw string) (Chain, error) {
+	if fc.ChainID == nil {
+		return Chain{}, fmt.Errorf("config: chains.%s.chain_id is required", name)
+	}
+	if fc.BlockTime == nil || time.Duration(*fc.BlockTime) <= 0 {
+		return Chain{}, fmt.Errorf("config: chains.%s.block_time must be > 0", name)
+	}
+	if fc.FinalityDepth == nil || *fc.FinalityDepth == 0 {
+		return Chain{}, fmt.Errorf("config: chains.%s.finality_depth must be > 0", name)
+	}
+	if fc.MaxLag == nil || *fc.MaxLag == 0 {
+		return Chain{}, fmt.Errorf("config: chains.%s.max_lag must be > 0", name)
+	}
+	if fc.MaxBlocksPerTick == nil || *fc.MaxBlocksPerTick == 0 {
+		return Chain{}, fmt.Errorf("config: chains.%s.max_blocks_per_tick must be > 0", name)
+	}
+
+	var confirmations uint64
+	if fc.Confirmations != nil {
+		confirmations = *fc.Confirmations
+	}
+	var traceEnabled bool
+	if fc.TraceEnabled != nil {
+		traceEnabled = *fc.TraceEnabled
+	}
+	var rpcURL string
+	if fc.RPCURL != nil {
+		rpcURL = strings.TrimSpace(*fc.RPCURL)
+	}
+
+	var startBlock *uint64
+	if fc.StartBlock != nil {
+		v := *fc.StartBlock
+		startBlock = &v
+	}
+
+	return Chain{
+		Name:             name,
+		ChainID:          *fc.ChainID,
+		RPCURL:           rpcURL,
+		FinalityDepth:    *fc.FinalityDepth,
+		Confirmations:    confirmations,
+		BlockTime:        time.Duration(*fc.BlockTime),
+		TraceEnabled:     traceEnabled,
+		StartBlock:       startBlock,
+		MaxLag:           *fc.MaxLag,
+		MaxBlocksPerTick: *fc.MaxBlocksPerTick,
+		rpcURLRaw:        rpcURLRaw,
+	}, nil
+}
+
+// Chain returns the named chain from the loaded config.
+func (c Config) Chain(name string) (Chain, error) {
+	chain, ok := c.chains[name]
 	if !ok {
 		return Chain{}, fmt.Errorf("config: %q: %w", name, ErrUnknownChain)
 	}
-	return c, nil
+	return chain, nil
 }
 
-// Load returns the registered Chain with its RPCURL populated from the
-// environment. The env var name is rpcURLEnvPrefix + UPPER(name); e.g.
-// for "ethereum" the var is ETH_INDEX_RPC_URL_ETHEREUM.
-//
-// Returns ErrUnknownChain if the chain is not registered, or
-// ErrMissingRPCURL if no URL is configured for it.
-func Load(name string) (Chain, error) {
-	c, err := Lookup(name)
-	if err != nil {
-		return Chain{}, err
-	}
-	envKey := rpcURLEnvPrefix + strings.ToUpper(c.Name)
-	c.RPCURL = strings.TrimSpace(os.Getenv(envKey))
-	if c.RPCURL == "" {
-		return Chain{}, fmt.Errorf("config: %s: %w (set %s)", c.Name, ErrMissingRPCURL, envKey)
-	}
-	if raw := strings.TrimSpace(os.Getenv(traceEnabledEnv)); raw != "" {
-		c.TraceEnabled, err = strconv.ParseBool(raw)
-		if err != nil {
-			return Chain{}, fmt.Errorf("config: parse %s: %w", traceEnabledEnv, err)
-		}
-	}
-	if raw := strings.TrimSpace(os.Getenv(startBlockEnv)); raw != "" {
-		start, parseErr := strconv.ParseUint(raw, 10, 64)
-		if parseErr != nil {
-			return Chain{}, fmt.Errorf("config: parse %s: %w", startBlockEnv, parseErr)
-		}
-		c.StartBlock = &start
-	}
-	if raw := strings.TrimSpace(os.Getenv(maxLagEnv)); raw != "" {
-		lag, parseErr := strconv.ParseUint(raw, 10, 64)
-		if parseErr != nil {
-			return Chain{}, fmt.Errorf("config: parse %s: %w", maxLagEnv, parseErr)
-		}
-		if lag == 0 {
-			return Chain{}, fmt.Errorf("config: %s must be > 0", maxLagEnv)
-		}
-		c.MaxLag = lag
-	}
-	if raw := strings.TrimSpace(os.Getenv(confirmationsEnv)); raw != "" {
-		confirmations, parseErr := strconv.ParseUint(raw, 10, 64)
-		if parseErr != nil {
-			return Chain{}, fmt.Errorf("config: parse %s: %w", confirmationsEnv, parseErr)
-		}
-		c.Confirmations = confirmations
-	}
-	if raw := strings.TrimSpace(os.Getenv(finalityDepthEnv)); raw != "" {
-		depth, parseErr := strconv.ParseUint(raw, 10, 64)
-		if parseErr != nil {
-			return Chain{}, fmt.Errorf("config: parse %s: %w", finalityDepthEnv, parseErr)
-		}
-		if depth == 0 {
-			return Chain{}, fmt.Errorf("config: %s must be > 0", finalityDepthEnv)
-		}
-		c.FinalityDepth = depth
-	}
-	return c, nil
+// ChainNames returns the sorted names of every configured chain.
+func (c Config) ChainNames() []string {
+	return slices.Sorted(maps.Keys(c.chains))
 }
 
-// DatabaseURL returns the configured Postgres DSN.
-func DatabaseURL() (string, error) {
-	dsn := strings.TrimSpace(os.Getenv(DatabaseURLEnv))
-	if dsn == "" {
-		return "", fmt.Errorf("%s is required", DatabaseURLEnv)
+// RequireRPCURL returns ErrMissingRPCURL when the chain has no resolved RPC URL,
+// including the original placeholder text when available.
+func (c Chain) RequireRPCURL() error {
+	if c.RPCURL != "" {
+		return nil
 	}
-	return dsn, nil
+	if c.rpcURLRaw != "" {
+		return fmt.Errorf("config: chains.%s.rpc_url resolved empty from %q", c.Name, c.rpcURLRaw)
+	}
+	return fmt.Errorf("config: %s: %w", c.Name, ErrMissingRPCURL)
 }
 
-// HTTPAddr returns the health HTTP listen address.
-func HTTPAddr() string {
-	if addr := strings.TrimSpace(os.Getenv(HTTPAddrEnv)); addr != "" {
-		return addr
+// RequireDatabaseURL returns an error when DatabaseURL is empty after interpolation.
+func (c Config) RequireDatabaseURL() error {
+	if c.DatabaseURL != "" {
+		return nil
 	}
-	return defaultHTTPAddr
-}
-
-// Chains returns the sorted names of every registered chain.
-func Chains() []string {
-	return slices.Sorted(maps.Keys(registry))
+	return fmt.Errorf("config: database.url is required (set %s)", DatabaseURLEnv)
 }

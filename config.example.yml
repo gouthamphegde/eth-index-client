@@ -1,0 +1,27 @@
+# Example indexer config. Copy to config.yml (gitignored) to override defaults.
+# Secrets stay in the environment via ${VAR} / ${VAR:-fallback} placeholders.
+#
+#   cp config.example.yml config.yml
+#   cp .env.example .env
+#
+# Or point at an explicit file: ETH_INDEX_CONFIG_FILE=/etc/eth-index-client/config.yml
+
+# Active chain this process indexes. Must name an entry under `chains`.
+active_chain: ethereum
+
+http_addr: "${ETH_INDEX_HTTP_ADDR:-:8080}"
+
+database:
+  url: "${DATABASE_URL}"
+
+chains:
+  ethereum:
+    chain_id: 1
+    rpc_url: "${ETH_INDEX_RPC_URL_ETHEREUM}"
+    block_time: 12s
+    finality_depth: 64
+    confirmations: 0
+    max_lag: 100
+    max_blocks_per_tick: 25
+    trace_enabled: false
+    # start_block: 21000000

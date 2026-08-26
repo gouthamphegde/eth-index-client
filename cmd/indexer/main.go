@@ -36,10 +36,6 @@ import (
 // version is set at link time via -ldflags "-X main.version=...".
 var version = "v0.0.0-dev"
 
-// chainName is the chain the indexer follows. Will become a flag/config when
-// we support more than one.
-const chainName = "ethereum"
-
 func main() {
 	args := os.Args[1:]
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -49,16 +45,21 @@ func main() {
 		os.Exit(1)
 	}
 
-	var err error
+	cfg, err := config.Load("")
+	if err != nil {
+		logger.Error("load config", "error", err)
+		os.Exit(1)
+	}
+
 	switch {
 	case len(args) == 0:
-		err = run(logger)
+		err = run(logger, cfg)
 	case args[0] == "migrate":
-		err = runMigrate(args[1:])
+		err = runMigrate(args[1:], cfg)
 	case args[0] == "version":
 		err = runVersion()
 	case args[0] == "chains":
-		err = runChains()
+		err = runChains(cfg)
 	default:
 		err = fmt.Errorf("unknown command %q", args[0])
 	}
@@ -69,9 +70,9 @@ func main() {
 	}
 }
 
-func runChains() error {
-	for _, name := range config.Chains() {
-		chain, err := config.Lookup(name)
+func runChains(cfg config.Config) error {
+	for _, name := range cfg.ChainNames() {
+		chain, err := cfg.Chain(name)
 		if err != nil {
 			return fmt.Errorf("lookup chain %s: %w", name, err)
 		}
@@ -80,38 +81,41 @@ func runChains() error {
 	return nil
 }
 
-func run(logger *slog.Logger) error {
+func run(logger *slog.Logger, cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	logger.InfoContext(ctx, "starting indexer", "version", version)
 
-	cfg, err := config.Load(chainName)
+	chain, err := cfg.Chain(cfg.ActiveChain)
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return fmt.Errorf("load chain: %w", err)
 	}
-	logger.InfoContext(ctx, "loaded config",
-		"chain", cfg.Name,
-		"chain_id", cfg.ChainID,
-		"finality_depth", cfg.FinalityDepth,
-		"confirmations", cfg.Confirmations,
-		"block_time", cfg.BlockTime,
-		"max_lag", cfg.MaxLag,
-		"tracing", cfg.TraceEnabled,
-	)
-
-	client, err := ethrpc.New(ctx, cfg)
-	if err != nil {
-		return fmt.Errorf("dial %s: %w", cfg.Name, err)
-	}
-	defer client.Close()
-	logger.InfoContext(ctx, "connected to Ethereum RPC", "chain", cfg.Name)
-
-	dsn, err := config.DatabaseURL()
-	if err != nil {
+	if err := chain.RequireRPCURL(); err != nil {
 		return err
 	}
-	pool, err := store.Open(ctx, dsn)
+	logger.InfoContext(ctx, "loaded config",
+		"chain", chain.Name,
+		"chain_id", chain.ChainID,
+		"finality_depth", chain.FinalityDepth,
+		"confirmations", chain.Confirmations,
+		"block_time", chain.BlockTime,
+		"max_lag", chain.MaxLag,
+		"max_blocks_per_tick", chain.MaxBlocksPerTick,
+		"tracing", chain.TraceEnabled,
+	)
+
+	client, err := ethrpc.New(ctx, chain)
+	if err != nil {
+		return fmt.Errorf("dial %s: %w", chain.Name, err)
+	}
+	defer client.Close()
+	logger.InfoContext(ctx, "connected to Ethereum RPC", "chain", chain.Name)
+
+	if err := cfg.RequireDatabaseURL(); err != nil {
+		return err
+	}
+	pool, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -121,7 +125,7 @@ func run(logger *slog.Logger) error {
 	// Reorg deletes/finality scans use migration 0005's transactions index;
 	// InsertBlock's upsert requires migration 0004's unique key.
 	const minSchemaVersion uint = 5
-	schemaVersion, dirty, err := store.MigrateVersion(dsn)
+	schemaVersion, dirty, err := store.MigrateVersion(cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("check schema version: %w", err)
 	}
@@ -154,12 +158,12 @@ func run(logger *slog.Logger) error {
 		store.NewBlockProgress(pool, client.ChainID()),
 		store.NewChainState(pool, client.ChainID()),
 		blockindexer.Options{
-			Interval:         cfg.BlockTime,
-			FinalityDepth:    cfg.FinalityDepth,
-			Confirmations:    cfg.Confirmations,
-			MaxBlocksPerTick: 25,
-			MaxLag:           cfg.MaxLag,
-			StartBlock:       cfg.StartBlock,
+			Interval:         chain.BlockTime,
+			FinalityDepth:    chain.FinalityDepth,
+			Confirmations:    chain.Confirmations,
+			MaxBlocksPerTick: chain.MaxBlocksPerTick,
+			MaxLag:           chain.MaxLag,
+			StartBlock:       chain.StartBlock,
 			Logger:           logger,
 		},
 	)
@@ -190,7 +194,7 @@ func run(logger *slog.Logger) error {
 			if last.IsZero() {
 				return errors.New("no successful tick yet")
 			}
-			if d := time.Since(last); d > 3*cfg.BlockTime {
+			if d := time.Since(last); d > 3*chain.BlockTime {
 				return fmt.Errorf("no successful tick in %s", d)
 			}
 			return nil
@@ -199,7 +203,7 @@ func run(logger *slog.Logger) error {
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		return health.New(config.HTTPAddr(), logger, readiness).Run(gctx)
+		return health.New(cfg.HTTPAddr, logger, readiness).Run(gctx)
 	})
 	g.Go(func() error {
 		return runner.Run(gctx)
@@ -211,15 +215,15 @@ func run(logger *slog.Logger) error {
 	return nil
 }
 
-func runMigrate(args []string) error {
+func runMigrate(args []string, cfg config.Config) error {
 	if len(args) == 0 {
 		return fmt.Errorf("migrate: subcommand required (one of: up, down, version)")
 	}
 
-	dsn, err := config.DatabaseURL()
-	if err != nil {
+	if err := cfg.RequireDatabaseURL(); err != nil {
 		return err
 	}
+	dsn := cfg.DatabaseURL
 
 	switch args[0] {
 	case "up":

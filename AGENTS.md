@@ -16,23 +16,26 @@ expects `make fmt vet test` before a PR. CI (`.github/workflows/ci.yml`) runs `g
 `make vet`, `make test`, `make build` — it does **not** run lint.
 
 ### Running the indexer (non-obvious)
-- A reachable Ethereum JSON-RPC URL is **required** via `ETH_INDEX_RPC_URL_ETHEREUM`; the binary
-  exits with an error if it is unset. The registry ships Ethereum mainnet only, and the client
-  verifies the node's chain ID is 1 on dial.
+- Configuration is YAML-first: embedded [`internal/config/defaults.yml`](internal/config/defaults.yml),
+  optional overlay via `ETH_INDEX_CONFIG_FILE` or `./config.yml`, then `${VAR}` placeholders from
+  the environment (and optional `.env` / `ETH_INDEX_ENV_FILE`).
+- A reachable Ethereum JSON-RPC URL is **required** via `ETH_INDEX_RPC_URL_ETHEREUM` (referenced
+  from the YAML); the binary exits with an error if it resolves empty. Defaults ship Ethereum
+  mainnet only (`active_chain: ethereum`, chain ID 1); the client verifies the node's chain ID on dial.
 - `DATABASE_URL` is required. Resume progress is derived from `MAX(block_number)` in
- `evm_client.blocks` (no file cursor). If the DB is empty or more than
- `ETH_INDEX_MAX_LAG` (default 100) blocks behind tip, the indexer logs
- `db out of sync` and starts fresh at `tip - FinalityDepth` (or
- `ETH_INDEX_START_BLOCK`). That jump intentionally skips the lag gap; use
- `ETH_INDEX_START_BLOCK` / a backfill if those blocks are needed.
+  `evm_client.blocks` (no file cursor). If the DB is empty or more than
+  `max_lag` (default 100, YAML) blocks behind tip, the indexer logs
+  `db out of sync` and starts fresh at `tip - finality_depth` (or
+  YAML `start_block`). That jump intentionally skips the lag gap; use
+  `start_block` / a backfill if those blocks are needed.
 - The indexer follows the chain **tip** in steady state
- (`ETH_INDEX_CONFIRMATIONS` default `0`), writing blocks as `unfinalized`. It
- detects reorgs by parent-hash linkage, rewinds to the common ancestor
- (deleting orphaned blocks/transactions and emitting a reorg event), then
- reprocesses the canonical chain. Blocks aged past `ETH_INDEX_FINALITY_DEPTH`
- (default 64) are promoted to `finalized`. A reorg deeper than the finality
- depth, or a gap in the stored parent chain, is fatal (process exits) so
- operators can intervene.
+  (`confirmations` default `0`), writing blocks as `unfinalized`. It
+  detects reorgs by parent-hash linkage, rewinds to the common ancestor
+  (deleting orphaned blocks/transactions and emitting a reorg event), then
+  reprocesses the canonical chain. Blocks aged past `finality_depth`
+  (default 64) are promoted to `finalized`. A reorg deeper than the finality
+  depth, or a gap in the stored parent chain, is fatal (process exits) so
+  operators can intervene.
 - No secret is provisioned in this environment. The public endpoint
   `https://ethereum-rpc.publicnode.com` works from the cloud VM (egress allowed) and is handy for a
   quick end-to-end run. Prefer a user-provided provider (Infura/Alchemy) for sustained use.

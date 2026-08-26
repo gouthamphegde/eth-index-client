@@ -23,40 +23,63 @@ deduplicating by `(chain_id, tx_hash)`.
 
 ## Configuration
 
-The indexer reads configuration from the process environment and also loads a
-local `.env` file when one exists in the working directory. Set
-`ETH_INDEX_ENV_FILE=/path/to/file` to load a different env file instead. Real
-environment variables take precedence over values in env files, which keeps
-local development convenient while still working cleanly under CI or systemd.
+Configuration is layered (Spring Boot style):
+
+1. Embedded defaults ([`internal/config/defaults.yml`](internal/config/defaults.yml))
+2. Optional YAML overlay (`ETH_INDEX_CONFIG_FILE`, or `./config.yml` if present)
+3. `${VAR}` / `${VAR:-fallback}` placeholders resolved from the process environment
+
+Secrets (RPC URLs, database DSNs) stay in the environment; the YAML only
+references them. The indexer also loads a local `.env` file when one exists
+(or `ETH_INDEX_ENV_FILE`). Real environment variables take precedence over
+values in env files.
 
 ```sh
 cp .env.example .env
+cp config.example.yml config.yml   # optional local overlay
 $EDITOR .env
 ```
 
+### Environment variables (secrets / path overrides)
+
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
-| `ETH_INDEX_RPC_URL_ETHEREUM` | yes | — | Ethereum JSON-RPC URL (chain id must be 1) |
-| `DATABASE_URL` | yes | — | Postgres DSN (use `search_path=evm_client,public`) |
+| `ETH_INDEX_RPC_URL_ETHEREUM` | yes (for run) | — | Ethereum JSON-RPC URL (chain id must be 1) |
+| `DATABASE_URL` | yes (for run/migrate) | — | Postgres DSN (use `search_path=evm_client,public`) |
 | `ETH_INDEX_HTTP_ADDR` | no | `:8080` | Health HTTP listen address |
-| `ETH_INDEX_START_BLOCK` | no | — | Start height when DB is empty/out of sync (else `tip - FinalityDepth`) |
-| `ETH_INDEX_MAX_LAG` | no | `100` | Max `tip - last_indexed` gap before starting fresh |
-| `ETH_INDEX_CONFIRMATIONS` | no | `0` | Blocks to stay behind the tip. `0` follows the live tip |
-| `ETH_INDEX_FINALITY_DEPTH` | no | `64` | Confirmations after which a block is marked finalized; also caps reorg rewind depth |
-| `ETH_INDEX_TRACE_ENABLED` | no | `false` | Reserved for call-trace enrichment |
+| `ETH_INDEX_CONFIG_FILE` | no | `./config.yml` if present | Explicit YAML overlay path |
+| `ETH_INDEX_ENV_FILE` | no | `.env` if present | Explicit env file path |
 
-The current built-in registry ships with **Ethereum mainnet** only. The RPC URL
-variable name follows the pattern `ETH_INDEX_RPC_URL_<UPPER(CHAIN)>`. Built-in
-defaults (chain id, finality depth, expected block time) live in
-[`internal/config`](internal/config/config.go).
+### YAML settings (non-secret tuning)
+
+Defaults ship embedded; override via `config.yml` / `config.example.yml`:
+
+| Key | Default | Purpose |
+|-----|---------|---------|
+| `active_chain` | `ethereum` | Which entry under `chains` this process indexes |
+| `chains.<name>.chain_id` | `1` | EIP-155 chain id (verified on dial) |
+| `chains.<name>.block_time` | `12s` | Poll cadence hint |
+| `chains.<name>.finality_depth` | `64` | Finality / max reorg rewind depth |
+| `chains.<name>.confirmations` | `0` | Blocks to stay behind the tip (`0` = live tip) |
+| `chains.<name>.max_lag` | `100` | Max `tip - last_indexed` gap before starting fresh |
+| `chains.<name>.max_blocks_per_tick` | `25` | Max new blocks processed per poll |
+| `chains.<name>.trace_enabled` | `false` | Reserved for call-trace enrichment |
+| `chains.<name>.start_block` | — | Start height when DB is empty/out of sync (else `tip - finality_depth`) |
+
+The shipped defaults include **Ethereum mainnet** only. Adding another chain is a
+YAML change; the binary still indexes a single `active_chain` per process.
 
 `ETH_INDEX_CURSOR_PATH` / the file cursor are **removed**. Resume progress comes
 from `MAX(block_number)` in `evm_client.blocks` for the chain.
 
+Numeric env vars (`ETH_INDEX_START_BLOCK`, `ETH_INDEX_MAX_LAG`,
+`ETH_INDEX_CONFIRMATIONS`, `ETH_INDEX_FINALITY_DEPTH`, `ETH_INDEX_TRACE_ENABLED`)
+are **removed** — set the corresponding YAML keys instead.
+
 ### Tip-following and reorg handling
 
 The indexer follows the chain **tip** so events are available with no
-confirmation delay (`ETH_INDEX_CONFIRMATIONS=0`). Each poll it indexes up to
+confirmation delay (`confirmations: 0`). Each poll it indexes up to
 `target = tip - Confirmations`, writing new blocks with state `unfinalized`.
 
 Because the tip is reorg-prone, every new block is checked for continuity: its
@@ -65,10 +88,10 @@ the indexer walks back (comparing the node's canonical header hash against the
 stored hash at each height) to the **common ancestor**, deletes the orphaned
 blocks and their transactions, emits a reorg notification with a snapshot of
 what was removed, and reprocesses the canonical chain forward. A reorg deeper
-than `ETH_INDEX_FINALITY_DEPTH` is refused with an error rather than silently
+than `finality_depth` is refused with an error rather than silently
 healed.
 
-Once a block ages past `ETH_INDEX_FINALITY_DEPTH` confirmations
+Once a block ages past `finality_depth` confirmations
 (`block_number <= tip - FinalityDepth`) it is promoted to state `finalized` and
 is no longer reorg-eligible.
 
@@ -76,11 +99,11 @@ is no longer reorg-eligible.
 
 On startup the indexer reads `MAX(block_number)` from `evm_client.blocks`:
 
-- If a max exists and `tip - last <= ETH_INDEX_MAX_LAG` → resume at `last + 1`
+- If a max exists and `tip - last <= max_lag` → resume at `last + 1`
   (a reorg that happened while stopped is detected on the first block).
 - Otherwise (empty table, or lag too large) → log `db out of sync` and **start
-  fresh** at `ETH_INDEX_START_BLOCK` if set, else `tip - FinalityDepth`
-  (`safeHead`). `Confirmations` only controls steady-state tip-following; the
+  fresh** at `start_block` if set, else `tip - finality_depth`
+  (`safeHead`). `confirmations` only controls steady-state tip-following; the
   fresh-start height keeps a confirmation buffer so the first blocks have
   ancestors. Blocks between `last` and the new start are **not** backfilled.
 
@@ -154,8 +177,7 @@ variables in a shell. A typical systemd setup looks like this:
 ETH_INDEX_RPC_URL_ETHEREUM=https://your-node.example/v3/your-key
 DATABASE_URL=postgres://user:password@127.0.0.1:5432/evm_client?sslmode=disable&search_path=evm_client,public
 ETH_INDEX_HTTP_ADDR=:8080
-# Optional: ETH_INDEX_MAX_LAG=100
-# Optional: ETH_INDEX_START_BLOCK=...
+# Optional: ETH_INDEX_CONFIG_FILE=/etc/eth-index-client/config.yml
 ```
 
 ```ini
@@ -189,10 +211,10 @@ sudo systemctl enable --now eth-index-client
 Keep `/etc/eth-index-client/indexer.env` readable only by root and the service
 user because RPC URLs and database URLs usually contain secrets.
 
-If the process was down long enough that `tip - last_indexed > ETH_INDEX_MAX_LAG`,
-it will start fresh at `safeHead` (or `ETH_INDEX_START_BLOCK`). To backfill the
-skipped range, run a one-off with `ETH_INDEX_START_BLOCK` set to the first missing
-height (and ensure MaxLag covers the remaining gap), or insert/repair rows
+If the process was down long enough that `tip - last_indexed > max_lag`,
+it will start fresh at `safeHead` (or `start_block`). To backfill the
+skipped range, run a one-off with `start_block` set to the first missing
+height (and ensure `max_lag` covers the remaining gap), or insert/repair rows
 manually before restarting.
 
 ## Build
@@ -221,7 +243,7 @@ cmd/
   indexer/          # main package, thin entrypoint + subcommand dispatch
 internal/
   banner/           # startup banner rendering
-  config/           # per-chain config registry + env override
+  config/           # YAML defaults + overlay loader (${VAR} interpolation)
   ethrpc/           # go-ethereum ethclient wrapper
   handler/          # block sinks (Postgres writer, logger)
   health/           # /healthz and /readyz HTTP probes

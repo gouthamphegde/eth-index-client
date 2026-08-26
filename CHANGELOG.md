@@ -17,6 +17,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- YAML configuration loader (`internal/config`): embedded `defaults.yml`, optional
+  overlay via `ETH_INDEX_CONFIG_FILE` / `./config.yml`, and `${VAR}` /
+  `${VAR:-fallback}` interpolation for secrets. See `config.example.yml`.
+- `chains.<name>.max_blocks_per_tick` is now configurable (default 25).
+
+### Changed
+
+- Chain registry and numeric tuning (`confirmations`, `finality_depth`, `max_lag`,
+  `start_block`, `trace_enabled`) move from env vars into YAML. Secrets remain
+  env-backed (`ETH_INDEX_RPC_URL_ETHEREUM`, `DATABASE_URL`, `ETH_INDEX_HTTP_ADDR`).
+
+### Removed
+
+- Env vars `ETH_INDEX_START_BLOCK`, `ETH_INDEX_MAX_LAG`, `ETH_INDEX_CONFIRMATIONS`,
+  `ETH_INDEX_FINALITY_DEPTH`, and `ETH_INDEX_TRACE_ENABLED` (use YAML keys instead).
+
+### Added (earlier)
+
 - Persist enriched blocks and flattened transfer rows to Postgres
   (`handler.Postgres`, `store.InsertBlock` / `InsertTransactions`).
 - Migration `0004`: `UNIQUE (chain_id, block_number)` on `evm_client.blocks`.
