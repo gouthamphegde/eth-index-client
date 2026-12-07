@@ -176,7 +176,7 @@ docker compose --profile observability up -d --build
 |---|---|---|
 | Grafana | http://localhost:3000 | Dashboards; opens on **eth-index-client: Indexer overview**. Anonymous view access; `admin` / `admin` to edit (`GRAFANA_ADMIN_PASSWORD` overrides) |
 | Prometheus | http://localhost:9090 | Scrapes the indexer and postgres-exporter every 5s; evaluates alert rules |
-| Loki + Alloy | (via Grafana) | Alloy tails the indexer container's JSON logs into Loki, with `level` as a label |
+| Loki + Alloy | (via Grafana) | Alloy tails the indexer container's JSON logs into Loki, with `level` as a label. Alloy's pipeline UI: http://localhost:12345 |
 | postgres-exporter | (internal) | Postgres internals: database size, per-table row inserts |
 | indexer | http://localhost:8080 | Built from the [`Dockerfile`](Dockerfile); `migrate` runs first as a one-shot |
 
