@@ -1,4 +1,5 @@
-// Package health serves liveness and readiness HTTP probes.
+// Package health serves liveness and readiness HTTP probes, plus any extra
+// operational routes (such as /metrics) registered with [Server.Handle].
 package health
 
 import (
@@ -19,6 +20,7 @@ type Server struct {
 	addr      string
 	logger    *slog.Logger
 	readiness map[string]Check
+	extra     map[string]http.Handler
 }
 
 // New creates a health HTTP server.
@@ -29,14 +31,24 @@ func New(addr string, logger *slog.Logger, readiness map[string]Check) *Server {
 	if readiness == nil {
 		readiness = map[string]Check{}
 	}
-	return &Server{addr: addr, logger: logger, readiness: readiness}
+	return &Server{addr: addr, logger: logger, readiness: readiness, extra: map[string]http.Handler{}}
 }
 
-// Handler returns the HTTP handler serving /healthz and /readyz.
+// Handle registers an extra route, using http.ServeMux pattern syntax
+// (e.g. "GET /metrics"). Call it before Run or Handler.
+func (s *Server) Handle(pattern string, h http.Handler) {
+	s.extra[pattern] = h
+}
+
+// Handler returns the HTTP handler serving /healthz, /readyz and any routes
+// added with Handle.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleLive)
 	mux.HandleFunc("GET /readyz", s.handleReady)
+	for pattern, h := range s.extra {
+		mux.Handle(pattern, h)
+	}
 	return mux
 }
 

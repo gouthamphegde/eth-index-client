@@ -1,0 +1,23 @@
+# Prometheus configuration for the local observability stack
+# (docker compose --profile observability). Targets are compose service names.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # The indexer serves /metrics on its health port.
+  - job_name: indexer
+    static_configs:
+      - targets: ["indexer:8080"]
+
+  # Postgres internals: database size, commits, row churn, per-table stats.
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

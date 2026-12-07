@@ -1,0 +1,53 @@
+// Grafana Alloy: ship the indexer's container logs to Loki.
+//
+// The indexer logs JSON (log/slog), so the level is lifted into a Loki label
+// for cheap filtering; every other field stays queryable with `| json`.
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+  // Re-list containers regularly so an indexer started (or recreated) after
+  // Alloy is picked up.
+  refresh_interval = "10s"
+}
+
+discovery.relabel "indexer" {
+  targets = discovery.docker.containers.targets
+
+  // Keep only this compose project's indexer container.
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "indexer"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "indexer" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.indexer.output
+  forward_to = [loki.process.json.receiver]
+}
+
+loki.process "json" {
+  stage.json {
+    expressions = { level = "level" }
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

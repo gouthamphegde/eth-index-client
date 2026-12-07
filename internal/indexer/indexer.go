@@ -57,6 +57,28 @@ type chainStore interface {
 	MarkFinalized(context.Context, uint64) ([]uint64, error)
 }
 
+// Recorder receives indexer telemetry. *metrics.Metrics satisfies it; a nil
+// Options.Recorder disables recording.
+type Recorder interface {
+	SetChainHead(n uint64)
+	SetIndexedBlock(n uint64)
+	ObserveTick(d time.Duration, err error)
+	ObserveBlockFetch(d time.Duration)
+	ObserveBlockCommitted(number uint64, persist time.Duration, native, token int)
+	ObserveReorg(depth uint64)
+	ObserveFinalized(height uint64, promoted int)
+}
+
+type noopRecorder struct{}
+
+func (noopRecorder) SetIndexedBlock(uint64)                                {}
+func (noopRecorder) SetChainHead(uint64)                                   {}
+func (noopRecorder) ObserveTick(time.Duration, error)                      {}
+func (noopRecorder) ObserveBlockFetch(time.Duration)                       {}
+func (noopRecorder) ObserveBlockCommitted(uint64, time.Duration, int, int) {}
+func (noopRecorder) ObserveReorg(uint64)                                   {}
+func (noopRecorder) ObserveFinalized(uint64, int)                          {}
+
 // Options controls polling, tip-following, and finalization behavior.
 type Options struct {
 	Interval time.Duration
@@ -74,6 +96,8 @@ type Options struct {
 	MaxLag     uint64
 	StartBlock *uint64
 	Logger     *slog.Logger
+	// Recorder receives metrics; nil disables them.
+	Recorder Recorder
 }
 
 // Indexer polls the chain, follows the tip, and reconciles reorgs.
@@ -106,6 +130,9 @@ func New(head chainReader, processor blockProcessor, handler Handler, progress p
 	}
 	if options.Logger == nil {
 		options.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if options.Recorder == nil {
+		options.Recorder = noopRecorder{}
 	}
 	return &Indexer{head: head, processor: processor, handler: handler, progress: progress, state: state, options: options}, nil
 }
@@ -148,11 +175,23 @@ func (i *Indexer) Run(ctx context.Context) error {
 	}
 }
 
+// tick runs one poll and records its duration and outcome. A tick cut short
+// by shutdown is not recorded as an error.
 func (i *Indexer) tick(ctx context.Context) error {
+	start := time.Now()
+	err := i.poll(ctx)
+	if ctx.Err() == nil {
+		i.options.Recorder.ObserveTick(time.Since(start), err)
+	}
+	return err
+}
+
+func (i *Indexer) poll(ctx context.Context) error {
 	tip, err := i.head.LatestBlockNumber(ctx)
 	if err != nil {
 		return fmt.Errorf("get latest block: %w", err)
 	}
+	i.options.Recorder.SetChainHead(tip)
 	if tip < i.options.Confirmations {
 		// Not enough blocks yet to index behind the confirmation offset.
 		// Still a successful poll so /readyz stays green.
@@ -200,10 +239,12 @@ func (i *Indexer) processRange(ctx context.Context, tip, target uint64) error {
 			)
 			logged = true
 		}
+		fetchStarted := time.Now()
 		block, err := i.processor.Process(ctx, i.next)
 		if err != nil {
 			return err
 		}
+		i.options.Recorder.ObserveBlockFetch(time.Since(fetchStarted))
 		reorged, err := i.reconcile(ctx, block)
 		if err != nil {
 			return err
@@ -211,9 +252,12 @@ func (i *Indexer) processRange(ctx context.Context, tip, target uint64) error {
 		if reorged {
 			continue
 		}
+		persistStarted := time.Now()
 		if err := i.handler.HandleBlock(ctx, block); err != nil {
 			return fmt.Errorf("handle block %d: %w", i.next, err)
 		}
+		native, token := countByAsset(block.Transactions)
+		i.options.Recorder.ObserveBlockCommitted(block.Block.Number, time.Since(persistStarted), native, token)
 		processed++
 		i.next++
 	}
@@ -281,8 +325,22 @@ func (i *Indexer) reconcile(ctx context.Context, block *ethmodel.EnrichedBlock) 
 	if err := i.handler.HandleReorg(ctx, ev); err != nil {
 		return false, fmt.Errorf("handle reorg above %d: %w", ancestor, err)
 	}
+	i.options.Recorder.ObserveReorg(n - 1 - ancestor)
+	i.options.Recorder.SetIndexedBlock(ancestor)
 	i.next = ancestor + 1
 	return true, nil
+}
+
+// countByAsset splits logical rows into native-asset and token movements.
+func countByAsset(txs []ethmodel.Transaction) (native, token int) {
+	for _, tx := range txs {
+		if tx.Token == (common.Address{}) {
+			native++
+		} else {
+			token++
+		}
+	}
+	return native, token
 }
 
 // findCommonAncestor walks back from height comparing the canonical hash at
@@ -325,6 +383,7 @@ func (i *Indexer) finalize(ctx context.Context, tip uint64) error {
 	if err != nil {
 		return fmt.Errorf("mark finalized <= %d: %w", finalizedHeight, err)
 	}
+	i.options.Recorder.ObserveFinalized(finalizedHeight, len(heights))
 	if len(heights) > 0 {
 		i.options.Logger.InfoContext(ctx, "finalized blocks",
 			"finalized_height", finalizedHeight,
@@ -377,6 +436,9 @@ func (i *Indexer) initialize(ctx context.Context, tip, target uint64) error {
 		i.options.Logger.WarnContext(ctx, "db out of sync; starting fresh", attrs...)
 		i.next = start
 		i.bootstrap = &start
+	}
+	if i.next > 0 {
+		i.options.Recorder.SetIndexedBlock(i.next - 1)
 	}
 	i.options.Logger.InfoContext(ctx, "indexer ready",
 		"next_block", i.next,

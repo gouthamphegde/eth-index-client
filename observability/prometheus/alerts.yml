@@ -1,0 +1,41 @@
+# Alert rules for the indexer. Firing alerts show in the Prometheus UI
+# (Alerts tab) and in Grafana; no Alertmanager is wired, so nothing is sent.
+groups:
+  - name: eth-index
+    rules:
+      - alert: IndexerDown
+        expr: up{job="indexer"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: Indexer metrics endpoint is unreachable.
+
+      - alert: IndexerStalled
+        # Readiness fails after 3 x block_time (36s on mainnet); alert a bit later.
+        expr: time() - eth_index_last_successful_tick_timestamp_seconds > 60
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: No successful indexer tick for over a minute.
+
+      - alert: IndexerLagging
+        expr: (eth_index_chain_head_block - eth_index_indexed_block) > 10 and eth_index_indexed_block > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Indexer is {{ $value }} blocks behind the chain head."
+
+      - alert: RPCErrorRateHigh
+        expr: |
+          sum(rate(eth_index_rpc_requests_total{result="error"}[5m]))
+            / sum(rate(eth_index_rpc_requests_total[5m])) > 0.05
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "More than 5% of Ethereum RPC calls are failing."
+
+      - alert: ReorgDetected
+        expr: increase(eth_index_reorgs_total[10m]) > 0
+        labels: {severity: info}
+        annotations:
+          summary: A chain reorg was detected and rewound in the last 10 minutes.

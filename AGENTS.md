@@ -6,7 +6,7 @@
 (`cmd/indexer`), a real-time Ethereum blockchain indexer. It requires Postgres (`DATABASE_URL`) for
 block/transaction persistence and the token registry. A small health HTTP server listens on
 `:8080` by default (`ETH_INDEX_HTTP_ADDR`) with `GET /healthz` (liveness) and `GET /readyz`
-(readiness). The `valkey` service in `docker-compose.yml` is scaffolding and is **not** wired into
+(readiness), plus `GET /metrics` (Prometheus). The `valkey` service in `docker-compose.yml` is scaffolding and is **not** wired into
 the code.
 
 ### Standard commands (already documented)
@@ -47,6 +47,17 @@ expects `make fmt vet test` before a PR. CI (`.github/workflows/ci.yml`) runs `g
 ```sh
 ETH_INDEX_RPC_URL_ETHEREUM=https://ethereum-rpc.publicnode.com timeout 20s make run
 ```
+
+### Observability stack (non-obvious)
+- `docker compose --profile observability up -d --build` adds migrate, indexer, Prometheus,
+  Grafana (`:3000`), Loki, Alloy and postgres-exporter; plain `docker compose up` is unchanged.
+  The indexer container needs `ETH_INDEX_RPC_URL_ETHEREUM` in the shell or `.env`.
+- The Grafana dashboard JSON (`observability/grafana/dashboards/eth-index.json`) is provisioned
+  from disk; edits made in the UI are lost on restart unless exported back to that file.
+- In cloud sessions Docker is installed but `dockerd` is not running (start it), Docker Hub may
+  rate-limit pulls (`mirror.gcr.io/...` works, then `docker tag`), and image builds can't verify
+  TLS through the session's proxy, so `go mod download` in the Dockerfile fails there. It works on
+  a normal machine and in CI.
 
 ### Lint (optional, not in Makefile/CI)
 `.golangci.yml` targets golangci-lint **v2**. It is not part of the Makefile or CI. Install on

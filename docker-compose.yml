@@ -35,6 +35,110 @@ services:
       timeout: 3s
       retries: 3
 
+  # ---------------------------------------------------------------------------
+  # Observability stack: `docker compose --profile observability up -d --build`
+  # Runs the indexer in a container next to Prometheus, Grafana, Loki and Alloy.
+  # Grafana: http://localhost:3000   Prometheus: http://localhost:9090
+  # ---------------------------------------------------------------------------
+
+  # One-shot: applies embedded migrations, then exits; the indexer waits on it.
+  migrate:
+    profiles: [observability]
+    image: eth-index-client:local
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-local}
+    command: ["migrate", "up"]
+    environment:
+      DATABASE_URL: &database-url postgres://postgres:postgres@postgres:5432/evm_client?sslmode=disable&search_path=evm_client,public
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  indexer:
+    profiles: [observability]
+    image: eth-index-client:local
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-local}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: *database-url
+      # Required. Set it in your shell or in .env next to this file.
+      ETH_INDEX_RPC_URL_ETHEREUM: ${ETH_INDEX_RPC_URL_ETHEREUM:-}
+    ports:
+      - "127.0.0.1:8080:8080"   # /healthz, /readyz, /metrics
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  postgres-exporter:
+    profiles: [observability]
+    image: prometheuscommunity/postgres-exporter:v0.18.1
+    environment:
+      DATA_SOURCE_NAME: postgres://postgres:postgres@postgres:5432/evm_client?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.7.3
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  loki:
+    profiles: [observability]
+    image: grafana/loki:3.5.8
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - loki-data:/loki
+
+  alloy:
+    profiles: [observability]
+    image: grafana/alloy:v1.11.3
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data"]
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - loki
+
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:12.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # Local dev convenience: dashboards are viewable without logging in.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/eth-index.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+      - loki
+
 volumes:
   postgres-data:
   valkey-data:
+  prometheus-data:
+  loki-data:
+  grafana-data:

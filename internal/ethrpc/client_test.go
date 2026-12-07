@@ -257,3 +257,49 @@ func TestClient_TraceBlock(t *testing.T) {
 		t.Errorf("TraceBlock count = %d, want 1", len(traces))
 	}
 }
+
+func TestClient_ObserverSeesEveryCall(t *testing.T) {
+	t.Parallel()
+
+	node := newFakeNode(t)
+	node.handle("eth_chainId", "0x1")
+	node.handle("eth_blockNumber", "0x10")
+	srv := node.server()
+	defer srv.Close()
+
+	type call struct {
+		method string
+		failed bool
+	}
+	var calls []call
+	observer := func(method string, elapsed time.Duration, err error) {
+		if elapsed < 0 {
+			t.Errorf("%s: negative elapsed %v", method, elapsed)
+		}
+		calls = append(calls, call{method, err != nil})
+	}
+
+	c, err := New(context.Background(), testChain(srv.URL), WithObserver(observer))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Close()
+
+	if _, err := c.LatestBlockNumber(context.Background()); err != nil {
+		t.Fatalf("LatestBlockNumber: %v", err)
+	}
+	// Not registered on the fake node, so it fails.
+	if _, err := c.BlockReceipts(context.Background(), 1); err == nil {
+		t.Fatal("BlockReceipts: want error from unregistered method")
+	}
+
+	want := []call{{"eth_blockNumber", false}, {"eth_getBlockReceipts", true}}
+	if len(calls) != len(want) {
+		t.Fatalf("observed %v, want %v", calls, want)
+	}
+	for i := range want {
+		if calls[i] != want[i] {
+			t.Errorf("call %d = %+v, want %+v", i, calls[i], want[i])
+		}
+	}
+}

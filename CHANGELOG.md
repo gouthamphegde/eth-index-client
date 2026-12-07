@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Prometheus metrics on `GET /metrics` (`internal/metrics`): chain head,
+  indexed and finalized heights, tick and per-block latency, blocks and value
+  movements written, reorgs, JSON-RPC calls by method, pgxpool stats, and Go
+  runtime metrics.
+- Local observability stack under the `observability` compose profile:
+  Prometheus (with alert rules), Grafana (provisioned "Indexer overview"
+  dashboard), Loki + Alloy for container logs, and postgres-exporter.
+- `Dockerfile` for the indexer, and `migrate` / `indexer` compose services.
+
 ### Changed
 
 - `evm_client.transactions` stores logical value movements only: a native row is

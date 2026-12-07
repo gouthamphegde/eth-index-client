@@ -64,3 +64,16 @@ func TestReadyzReportsFailures(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 }
+
+func TestHandleRegistersExtraRoute(t *testing.T) {
+	srv := New(":0", nil, nil)
+	srv.Handle("GET /metrics", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("up 1\n"))
+	}))
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "up 1\n" {
+		t.Fatalf("GET /metrics = %d %q, want 200 \"up 1\\n\"", rec.Code, rec.Body.String())
+	}
+}

@@ -118,6 +118,7 @@ While the indexer runs it serves:
 - `GET /healthz` — liveness (always 200 while the process is up)
 - `GET /readyz` — readiness (Postgres ping, RPC tip fetch, indexer initialized,
   successful tick within `3 × BlockTime`)
+- `GET /metrics` — Prometheus metrics (see [Observability](#observability))
 
 ## Database
 
@@ -159,6 +160,64 @@ cleanly.
 curl -s localhost:8080/healthz
 curl -s localhost:8080/readyz
 ```
+
+## Observability
+
+The indexer exposes Prometheus metrics on `GET /metrics` (same port as the
+health probes). A ready-made local stack lives in
+[`observability/`](observability) and runs under a compose profile:
+
+```sh
+export ETH_INDEX_RPC_URL_ETHEREUM=https://your-node.example/v3/your-key
+docker compose --profile observability up -d --build
+```
+
+| Service | URL | What it does |
+|---|---|---|
+| Grafana | http://localhost:3000 | Dashboards; opens on **eth-index-client: Indexer overview**. Anonymous view access; `admin` / `admin` to edit (`GRAFANA_ADMIN_PASSWORD` overrides) |
+| Prometheus | http://localhost:9090 | Scrapes the indexer and postgres-exporter every 5s; evaluates alert rules |
+| Loki + Alloy | (via Grafana) | Alloy tails the indexer container's JSON logs into Loki, with `level` as a label |
+| postgres-exporter | (internal) | Postgres internals: database size, per-table row inserts |
+| indexer | http://localhost:8080 | Built from the [`Dockerfile`](Dockerfile); `migrate` runs first as a one-shot |
+
+Plain `docker compose up` still starts only Postgres and Valkey. Ports are bound
+to `127.0.0.1`. Stop with `docker compose --profile observability down`
+(add `-v` to drop the stored metrics, logs and database).
+
+### Metrics
+
+All indexer series are prefixed `eth_index_`:
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `chain_head_block` | gauge | Latest block the RPC node reports |
+| `indexed_block` | gauge | Highest block committed to Postgres |
+| `finalized_block` | gauge | Finality line (`head - finality_depth`) |
+| `last_successful_tick_timestamp_seconds` | gauge | Unix time of the last poll without error |
+| `ticks_total{result}` | counter | Polls, `ok` or `error` |
+| `tick_duration_seconds` | histogram | One poll: read head, fetch + persist blocks, finalize |
+| `blocks_processed_total` | counter | Blocks committed (blocks replayed after a reorg count again) |
+| `value_movements_total{asset}` | counter | Logical rows written, `native` or `token` |
+| `block_value_movements` | histogram | Rows per block |
+| `block_fetch_duration_seconds` | histogram | Fetch + decode one block from RPC |
+| `block_persist_duration_seconds` | histogram | Write one block and its rows to Postgres |
+| `blocks_finalized_total` | counter | Blocks promoted to `finalized` |
+| `reorgs_total`, `reorg_depth_blocks` | counter, histogram | Reorgs rewound and how many blocks each orphaned |
+| `rpc_requests_total{method,result}` | counter | JSON-RPC calls by method, `ok` or `error` |
+| `rpc_request_duration_seconds{method}` | histogram | JSON-RPC latency by method |
+| `db_pool_*` | gauge, counter | pgxpool connections (acquired, idle, max) and acquire waits |
+| `build_info{version,chain,chain_id}` | gauge | Always 1; identifies the running binary |
+
+Go runtime and process metrics (`go_*`, `process_*`) are included too. Lag is
+derived in queries as `eth_index_chain_head_block - eth_index_indexed_block`.
+
+### Alerts
+
+[`observability/prometheus/alerts.yml`](observability/prometheus/alerts.yml)
+defines `IndexerDown`, `IndexerStalled` (no good tick for 60s),
+`IndexerLagging` (>10 blocks behind for 5m), `RPCErrorRateHigh` (>5% for 5m)
+and `ReorgDetected`. They show in Prometheus and Grafana; no Alertmanager is
+wired, so nothing is sent anywhere.
 
 ## CLI
 
@@ -246,11 +305,13 @@ internal/
   config/           # YAML defaults + overlay loader (${VAR} interpolation)
   ethrpc/           # go-ethereum ethclient wrapper
   handler/          # block sinks (Postgres writer, logger)
-  health/           # /healthz and /readyz HTTP probes
+  health/           # /healthz, /readyz (+ /metrics) HTTP server
   indexer/          # poll loop + resume logic
+  metrics/          # Prometheus collectors (indexer, RPC, DB pool)
   processor/        # block enrichment
   store/            # pgxpool, migrations, progress, inserts
 migrations/         # numbered SQL migrations (embedded into the binary)
+observability/      # Prometheus, Grafana, Loki/Alloy config for the compose profile
 docs/               # design notes, chat transcripts, product docs
 .github/workflows/  # CI
 ```

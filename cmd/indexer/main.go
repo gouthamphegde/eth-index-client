@@ -29,6 +29,7 @@ import (
 	"github.com/gouthamphegde/eth-index-client/internal/handler"
 	"github.com/gouthamphegde/eth-index-client/internal/health"
 	blockindexer "github.com/gouthamphegde/eth-index-client/internal/indexer"
+	"github.com/gouthamphegde/eth-index-client/internal/metrics"
 	"github.com/gouthamphegde/eth-index-client/internal/processor"
 	"github.com/gouthamphegde/eth-index-client/internal/store"
 )
@@ -105,7 +106,9 @@ func run(logger *slog.Logger, cfg config.Config) error {
 		"tracing", chain.TraceEnabled,
 	)
 
-	client, err := ethrpc.New(ctx, chain)
+	m := metrics.New(version, chain.Name, chain.ChainID)
+
+	client, err := ethrpc.New(ctx, chain, ethrpc.WithObserver(m.ObserveRPC))
 	if err != nil {
 		return fmt.Errorf("dial %s: %w", chain.Name, err)
 	}
@@ -120,6 +123,7 @@ func run(logger *slog.Logger, cfg config.Config) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer pool.Close()
+	m.RegisterPool(pool)
 	logger.InfoContext(ctx, "Postgres pool ready")
 
 	// Reorg deletes/finality scans use migration 0005's transactions index;
@@ -165,6 +169,7 @@ func run(logger *slog.Logger, cfg config.Config) error {
 			MaxLag:           chain.MaxLag,
 			StartBlock:       chain.StartBlock,
 			Logger:           logger,
+			Recorder:         m,
 		},
 	)
 	if err != nil {
@@ -202,8 +207,10 @@ func run(logger *slog.Logger, cfg config.Config) error {
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
+	httpServer := health.New(cfg.HTTPAddr, logger, readiness)
+	httpServer.Handle("GET /metrics", m.Handler())
 	g.Go(func() error {
-		return health.New(cfg.HTTPAddr, logger, readiness).Run(gctx)
+		return httpServer.Run(gctx)
 	})
 	g.Go(func() error {
 		return runner.Run(gctx)

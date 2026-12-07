@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"time"
 
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -31,14 +32,36 @@ var ErrChainIDMismatch = errors.New("chain id mismatch")
 // It is safe for concurrent use by multiple goroutines (the underlying
 // ethclient is itself safe).
 type Client struct {
-	ec      *ethclient.Client
-	rpc     *rpc.Client
-	chainID uint64
+	ec       *ethclient.Client
+	rpc      *rpc.Client
+	chainID  uint64
+	observer Observer
+}
+
+// Observer is told about every JSON-RPC call the client makes after dialing:
+// the JSON-RPC method name, how long the call took, and its error (nil on
+// success). It must be safe for concurrent use.
+type Observer func(method string, elapsed time.Duration, err error)
+
+// Option configures optional Client behavior.
+type Option func(*Client)
+
+// WithObserver installs an Observer, typically a metrics recorder.
+func WithObserver(o Observer) Option {
+	return func(c *Client) { c.observer = o }
+}
+
+// observe reports one call to the observer, if any. Use it as
+// defer c.observe(method, time.Now(), &err).
+func (c *Client) observe(method string, start time.Time, err *error) {
+	if c.observer != nil {
+		c.observer(method, time.Since(start), *err)
+	}
 }
 
 // New dials the JSON-RPC endpoint in cfg and verifies that the remote node
 // reports the expected chain id. The returned Client must be closed.
-func New(ctx context.Context, cfg config.Chain) (*Client, error) {
+func New(ctx context.Context, cfg config.Chain, opts ...Option) (*Client, error) {
 	if cfg.RPCURL == "" {
 		return nil, fmt.Errorf("ethrpc: %s: %w", cfg.Name, config.ErrMissingRPCURL)
 	}
@@ -59,7 +82,11 @@ func New(ctx context.Context, cfg config.Chain) (*Client, error) {
 		return nil, fmt.Errorf("ethrpc: %s: %w: want %d, got %s", cfg.Name, ErrChainIDMismatch, cfg.ChainID, remote)
 	}
 
-	return &Client{ec: ec, rpc: raw, chainID: cfg.ChainID}, nil
+	c := &Client{ec: ec, rpc: raw, chainID: cfg.ChainID}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c, nil
 }
 
 // Close releases the underlying RPC connection.
@@ -69,7 +96,8 @@ func (c *Client) Close() { c.ec.Close() }
 func (c *Client) ChainID() uint64 { return c.chainID }
 
 // LatestBlockNumber returns the head block number reported by the node.
-func (c *Client) LatestBlockNumber(ctx context.Context) (uint64, error) {
+func (c *Client) LatestBlockNumber(ctx context.Context) (_ uint64, err error) {
+	defer c.observe("eth_blockNumber", time.Now(), &err)
 	n, err := c.ec.BlockNumber(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("ethrpc: block number: %w", err)
@@ -78,7 +106,8 @@ func (c *Client) LatestBlockNumber(ctx context.Context) (uint64, error) {
 }
 
 // BlockByNumber fetches the block at height n with its full transaction set.
-func (c *Client) BlockByNumber(ctx context.Context, n uint64) (*types.Block, error) {
+func (c *Client) BlockByNumber(ctx context.Context, n uint64) (_ *types.Block, err error) {
+	defer c.observe("eth_getBlockByNumber", time.Now(), &err)
 	b, err := c.ec.BlockByNumber(ctx, new(big.Int).SetUint64(n))
 	if err != nil {
 		return nil, fmt.Errorf("ethrpc: block %d: %w", n, err)
@@ -89,7 +118,8 @@ func (c *Client) BlockByNumber(ctx context.Context, n uint64) (*types.Block, err
 // HeaderByNumber fetches only the header at height n. It is cheaper than
 // BlockByNumber and is used for the reorg walk-back, where only the block
 // hash at a height is needed to find the common ancestor.
-func (c *Client) HeaderByNumber(ctx context.Context, n uint64) (*types.Header, error) {
+func (c *Client) HeaderByNumber(ctx context.Context, n uint64) (_ *types.Header, err error) {
+	defer c.observe("eth_getHeaderByNumber", time.Now(), &err)
 	h, err := c.ec.HeaderByNumber(ctx, new(big.Int).SetUint64(n))
 	if err != nil {
 		return nil, fmt.Errorf("ethrpc: header %d: %w", n, err)
@@ -98,7 +128,8 @@ func (c *Client) HeaderByNumber(ctx context.Context, n uint64) (*types.Header, e
 }
 
 // BlockReceipts fetches all transaction receipts for block n.
-func (c *Client) BlockReceipts(ctx context.Context, n uint64) ([]*types.Receipt, error) {
+func (c *Client) BlockReceipts(ctx context.Context, n uint64) (_ []*types.Receipt, err error) {
+	defer c.observe("eth_getBlockReceipts", time.Now(), &err)
 	receipts, err := c.ec.BlockReceipts(ctx, rpc.BlockNumberOrHashWithNumber(rpc.BlockNumber(n)))
 	if err != nil {
 		return nil, fmt.Errorf("ethrpc: receipts for block %d: %w", n, err)
@@ -107,7 +138,8 @@ func (c *Client) BlockReceipts(ctx context.Context, n uint64) ([]*types.Receipt,
 }
 
 // TraceBlock fetches callTracer output for every transaction in block n.
-func (c *Client) TraceBlock(ctx context.Context, n uint64) ([]json.RawMessage, error) {
+func (c *Client) TraceBlock(ctx context.Context, n uint64) (_ []json.RawMessage, err error) {
+	defer c.observe("debug_traceBlockByNumber", time.Now(), &err)
 	var traces []json.RawMessage
 	options := map[string]string{"tracer": "callTracer"}
 	if err := c.rpc.CallContext(ctx, &traces, "debug_traceBlockByNumber", rpc.BlockNumber(n), options); err != nil {

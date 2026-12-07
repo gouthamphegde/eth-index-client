@@ -407,6 +407,49 @@ func TestTickReorgRewindsToCommonAncestor(t *testing.T) {
 	}
 }
 
+func TestTickReorgReportsDepth(t *testing.T) {
+	// Same shape as TestTickReorgRewindsToCommonAncestor: stored 99..100 are
+	// orphaned and the ancestor is 98, so the reorg is 2 blocks deep.
+	seed := func(n uint64, tag byte) common.Hash {
+		var h common.Hash
+		h[0], h[1] = byte(n), tag
+		return h
+	}
+	chain := newChain(101, map[uint64]common.Hash{98: seed(98, 'a'), 99: seed(99, 'z'), 100: seed(100, 'z')})
+	state := newMemoryState()
+	for _, n := range []uint64{98, 99, 100} {
+		state.hashes[n] = hashFor(seed(n, 'a'))
+	}
+	proc := &parentedProcessor{
+		parents: map[uint64]common.Hash{99: hashFor(seed(98, 'a')), 100: hashFor(seed(99, 'z')), 101: hashFor(seed(100, 'z'))},
+		hashes:  map[uint64]common.Hash{99: hashFor(seed(99, 'z')), 100: hashFor(seed(100, 'z')), 101: hashFor(seed(101, 'z'))},
+	}
+	handler := &recordingHandler{state: state}
+	handler.deleted = func(fork uint64) {
+		for h := range state.hashes {
+			if h > fork {
+				delete(state.hashes, h)
+			}
+		}
+	}
+	rec := &fakeRecorder{}
+	runner, err := New(chain, proc, handler, &memoryProgress{last: 100, exists: true}, state, Options{
+		Interval: time.Second, FinalityDepth: 64, MaxBlocksPerTick: 50, MaxLag: 100, Recorder: rec,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := runner.tick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	if want := []uint64{2}; !equalBlocks(rec.reorgDepths, want) {
+		t.Errorf("reorg depths = %v, want %v", rec.reorgDepths, want)
+	}
+	if rec.indexed != 101 {
+		t.Errorf("indexed = %d, want 101 after replay", rec.indexed)
+	}
+}
+
 func TestTickReorgDeeperThanFinalityErrors(t *testing.T) {
 	seed := func(n uint64, tag byte) common.Hash {
 		var h common.Hash
@@ -488,4 +531,99 @@ func equalBlocks(got, want []uint64) bool {
 		}
 	}
 	return true
+}
+
+// fakeRecorder captures what the indexer reports to its Recorder.
+type fakeRecorder struct {
+	head, indexed, finalized uint64
+	committed                []uint64
+	native, token            int
+	reorgDepths              []uint64
+	ticksOK, ticksErr        int
+}
+
+func (r *fakeRecorder) SetChainHead(n uint64)            { r.head = n }
+func (r *fakeRecorder) SetIndexedBlock(n uint64)         { r.indexed = n }
+func (r *fakeRecorder) ObserveBlockFetch(time.Duration)  {}
+func (r *fakeRecorder) ObserveFinalized(h uint64, _ int) { r.finalized = h }
+func (r *fakeRecorder) ObserveReorg(depth uint64)        { r.reorgDepths = append(r.reorgDepths, depth) }
+func (r *fakeRecorder) ObserveTick(_ time.Duration, err error) {
+	if err != nil {
+		r.ticksErr++
+		return
+	}
+	r.ticksOK++
+}
+func (r *fakeRecorder) ObserveBlockCommitted(n uint64, _ time.Duration, native, token int) {
+	r.committed = append(r.committed, n)
+	r.indexed = n
+	r.native += native
+	r.token += token
+}
+
+// tokenProcessor emits one native and one token row per block.
+type tokenProcessor struct{}
+
+func (tokenProcessor) Process(_ context.Context, number uint64) (*ethmodel.EnrichedBlock, error) {
+	return &ethmodel.EnrichedBlock{
+		Block: ethmodel.Block{Number: number},
+		Transactions: []ethmodel.Transaction{
+			{},
+			{Token: common.HexToAddress("0xdac17f958d2ee523a2206206994597c13d831ec7")},
+		},
+	}, nil
+}
+
+func TestTickReportsToRecorder(t *testing.T) {
+	state := newMemoryState()
+	state.hashes[97] = common.Hash{}
+	rec := &fakeRecorder{}
+	runner, err := New(fakeChain{tip: 100}, tokenProcessor{}, &recordingHandler{state: state}, &memoryProgress{last: 97, exists: true}, state, Options{
+		Interval: time.Second, FinalityDepth: 10, MaxBlocksPerTick: 10, MaxLag: 100, Recorder: rec,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := runner.tick(context.Background()); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+
+	if rec.head != 100 {
+		t.Errorf("head = %d, want 100", rec.head)
+	}
+	if want := []uint64{98, 99, 100}; !equalBlocks(rec.committed, want) {
+		t.Errorf("committed = %v, want %v", rec.committed, want)
+	}
+	if rec.indexed != 100 {
+		t.Errorf("indexed = %d, want 100", rec.indexed)
+	}
+	if rec.native != 3 || rec.token != 3 {
+		t.Errorf("native/token = %d/%d, want 3/3", rec.native, rec.token)
+	}
+	if rec.finalized != 90 {
+		t.Errorf("finalized = %d, want 90", rec.finalized)
+	}
+	if rec.ticksOK != 1 || rec.ticksErr != 0 {
+		t.Errorf("ticks ok/err = %d/%d, want 1/0", rec.ticksOK, rec.ticksErr)
+	}
+}
+
+func TestTickReportsFailedTick(t *testing.T) {
+	rec := &fakeRecorder{}
+	// Parent of 101 is not stored: ErrChainGap.
+	runner, err := New(fakeChain{tip: 101}, &recordingProcessor{}, &recordingHandler{}, &memoryProgress{last: 100, exists: true}, newMemoryState(), Options{
+		Interval: time.Second, FinalityDepth: 64, MaxBlocksPerTick: 10, MaxLag: 100, Recorder: rec,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := runner.tick(context.Background()); !errors.Is(err, ErrChainGap) {
+		t.Fatalf("tick err = %v, want ErrChainGap", err)
+	}
+	if rec.ticksErr != 1 || rec.ticksOK != 0 {
+		t.Errorf("ticks ok/err = %d/%d, want 0/1", rec.ticksOK, rec.ticksErr)
+	}
+	if rec.indexed != 100 {
+		t.Errorf("indexed = %d, want 100 (resumed height)", rec.indexed)
+	}
 }
